@@ -1,0 +1,36 @@
+
+services:
+  proxy:
+    build: ./proxy
+    ports:
+      - "${PROXY_PORT:-8888}:${PROXY_PORT:-8888}"
+    volumes:
+      - netshield-data:/data
+    environment:
+      - DB_PATH=${DB_PATH:-/data/netshield.db}
+
+  api:
+    build: ./api
+    ports:
+      - "${API_PORT:-8000}:${API_PORT:-8000}"
+    volumes:
+      - netshield-data:/data
+      - vault-data:/vault
+      - ./schema.sql:/app/schema.sql:ro
+    depends_on:
+      - proxy
+    env_file:
+      - .env
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    environment:
+      - VITE_API_URL=http://localhost:${API_PORT:-8000}
+
+volumes:
+  netshield-data:
+  vault-data:
