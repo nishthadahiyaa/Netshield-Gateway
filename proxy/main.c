@@ -8,7 +8,9 @@
 #include <pthread.h>
 #include <sys/time.h>
 #include <sys/select.h>
+#include <semaphore.h>
 #include "proxy_parse.h"
+#include "vault_helper.h"
 
 #define MAX_BYTES 8192
 #define MAX_CONNECTIONS 100 // Pool queue boundary
@@ -22,6 +24,10 @@ int queue_count = 0;
 
 pthread_mutex_t queue_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t queue_cond = PTHREAD_COND_INITIALIZER;
+
+// Hardening Primitives
+pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+sem_t worker_sem;
 
 char *db_path_global;
 
@@ -95,7 +101,7 @@ int is_domain_blocked(sqlite3 *db, const char *domain) {
     return blocked;
 }
 
-void log_to_db(sqlite3 *db, const char *domain, const char *method, int status_code, 
+void log_to_db(sqlite3 *db, const char *domain, const char *method, const char *path, int status_code, 
                int req_size, int res_size, const char *client_ip, int blocked) {
     char *err_msg = 0;
     char sql[2048];
@@ -104,10 +110,13 @@ void log_to_db(sqlite3 *db, const char *domain, const char *method, int status_c
     const char *ip = client_ip ? client_ip : "0.0.0.0";
     
     snprintf(sql, sizeof(sql), 
-             "INSERT INTO traffic_logs (domain, method, status_code, request_size, response_size, blocked, client_ip, timestamp) "
-             "VALUES ('%s', '%s', %d, %d, %d, %d, '%s', CURRENT_TIMESTAMP);", d, m, status_code, req_size, res_size, blocked, ip);
+             "INSERT INTO traffic_logs (domain, method, path, status_code, request_size, response_size, blocked, client_ip, timestamp) "
+             "VALUES ('%s', '%s', '%s', %d, %d, %d, %d, '%s', CURRENT_TIMESTAMP);", d, m, path ? path : "/", status_code, req_size, res_size, blocked, ip);
 
+    pthread_mutex_lock(&log_mutex);
     int rc = sqlite3_exec(db, sql, 0, 0, &err_msg);
+    pthread_mutex_unlock(&log_mutex);
+    
     if (rc != SQLITE_OK) {
         fprintf(stderr, "SQL error: %s\n", err_msg);
         sqlite3_free(err_msg);
@@ -159,6 +168,10 @@ void* worker_thread(void* arg) {
 
     while (1) {
         int client_sock = dequeue();
+        
+        // Wait for worker slot (Concurrency Hardening)
+        sem_wait(&worker_sem);
+        
         set_socket_timeout(client_sock, 30); 
         
         struct sockaddr_in addr;
@@ -186,24 +199,24 @@ void* worker_thread(void* arg) {
                 // Real-time Intelligence Query
                 int is_blocked = db ? is_domain_blocked(db, host) : 0;
                 
-                if (is_blocked) {
-                    // Blocked! Immediately sever connection and log violation symmetrically 
-                    char *err = "HTTP/1.1 403 Forbidden\r\n\r\n";
-                    send(client_sock, err, strlen(err), 0);
-                    if (db) log_to_db(db, host, "CONNECT", 403, bytes_recv, strlen(err), client_ip, 1);
-                } else {
-                    int remote_sock = connectRemoteServer(host, port);
-                    if (remote_sock >= 0) {
-                        set_socket_timeout(remote_sock, 30);
-                        handle_https(client_sock, remote_sock);
-                        close(remote_sock);
-                        if (db) log_to_db(db, host, "CONNECT", 200, bytes_recv, 0, client_ip, 0);
-                    } else {
-                        char *err = "HTTP/1.1 502 Bad Gateway\r\n\r\n";
+                    if (is_blocked) {
+                        // Blocked! Immediately sever connection and log violation symmetrically 
+                        char *err = "HTTP/1.1 403 Forbidden\r\n\r\n";
                         send(client_sock, err, strlen(err), 0);
-                        if (db) log_to_db(db, host, "CONNECT", 502, bytes_recv, 0, client_ip, 0);
+                        if (db) log_to_db(db, host, "CONNECT", NULL, 403, bytes_recv, strlen(err), client_ip, 1);
+                    } else {
+                        int remote_sock = connectRemoteServer(host, port);
+                        if (remote_sock >= 0) {
+                            set_socket_timeout(remote_sock, 30);
+                            handle_https(client_sock, remote_sock);
+                            close(remote_sock);
+                            if (db) log_to_db(db, host, "CONNECT", NULL, 200, bytes_recv, 0, client_ip, 0);
+                        } else {
+                            char *err = "HTTP/1.1 502 Bad Gateway\r\n\r\n";
+                            send(client_sock, err, strlen(err), 0);
+                            if (db) log_to_db(db, host, "CONNECT", NULL, 502, bytes_recv, 0, client_ip, 0);
+                        }
                     }
-                }
             } else { 
                 struct ParsedRequest *req = ParsedRequest_create();
                 if (ParsedRequest_parse(req, buffer, bytes_recv) == 0) {
@@ -217,7 +230,7 @@ void* worker_thread(void* arg) {
                     if (is_blocked) {
                         char *err = "HTTP/1.1 403 Forbidden\r\n\r\n";
                         send(client_sock, err, strlen(err), 0);
-                        if (db) log_to_db(db, req->host, req->method, 403, bytes_recv, strlen(err), client_ip, 1);
+                        if (db) log_to_db(db, req->host, req->method, req->path, 403, bytes_recv, strlen(err), client_ip, 1);
                     } else {
                         int unparse_len = ParsedRequest_totalLen(req);
                         char *forward_buf = (char *)malloc(unparse_len + 1);
@@ -244,18 +257,22 @@ void* worker_thread(void* arg) {
                                 if (b_recv > 0) {
                                     sscanf(resp_buffer, "HTTP/%*s %d", &status_code);
 
-                                    // Phase 3, Step 5: Proxy Header Diagnostics
                                     char *headers_end = strstr(resp_buffer, "\r\n\r\n");
                                     if (headers_end) {
-                                        *headers_end = '\0'; // Temporarily null-terminate to isolate headers
+                                        *headers_end = '\0'; 
 
                                         char *ctype = strstr(resp_buffer, "Content-Type:");
                                         char *cdisp = strstr(resp_buffer, "Content-Disposition:");
 
-                                        // Diagnostic A: Attachment Extraction
-                                        if (cdisp && strstr(cdisp, "attachment")) {
+                                        if ((cdisp && strstr(cdisp, "attachment")) ||
+                                            (ctype && (strstr(ctype, "application/octet-stream") || 
+                                                       strstr(ctype, "application/zip") ||
+                                                       strstr(ctype, "application/pdf") ||
+                                                       strstr(ctype, "video/mp4") ||
+                                                       strstr(ctype, "application/x-msdownload")))) {
                                             should_intercept = 1;
-                                            char *fname_ptr = strstr(cdisp, "filename=");
+                                            
+                                            char *fname_ptr = cdisp ? strstr(cdisp, "filename=") : NULL;
                                             if (fname_ptr) {
                                                 fname_ptr += 9;
                                                 if (*fname_ptr == '"') fname_ptr++;
@@ -265,110 +282,64 @@ void* worker_thread(void* arg) {
                                                     strncpy(intercept_filename, fname_ptr, fname_end - fname_ptr);
                                                     intercept_filename[fname_end - fname_ptr] = '\0';
                                                 }
+                                            } else {
+                                                // Fallback to URL-based filename
+                                                char *last_slash = strrchr(req->path, '/');
+                                                if (last_slash && strlen(last_slash + 1) > 0) {
+                                                    strncpy(intercept_filename, last_slash + 1, sizeof(intercept_filename)-1);
+                                                }
                                             }
-                                        } 
-                                        // Diagnostic B: Raw MIME type boundaries
-                                        else if (ctype && (strstr(ctype, "application/octet-stream") || 
-                                                           strstr(ctype, "application/x-msdownload") || 
-                                                           strstr(ctype, "application/zip"))) {
-                                            should_intercept = 1;
                                         }
 
-                                        *headers_end = '\r'; // Restore stream purity
-
+                                        *headers_end = '\r'; 
+                                        
                                         if (should_intercept) {
-                                            printf("\n[NETSHIELD MITM] ⚠️ Intercept Triggered. Targeting File: %s\n", intercept_filename);
+                                            // Handle Interception via direct OS pipeline
+                                            char source_url[1024];
+                                            snprintf(source_url, sizeof(source_url), "http://%s%s", req->host, req->path);
+                                            
+                                            // Split body from headers for the first block
+                                            char *body_start = headers_end + 4;
+                                            int body_len = b_recv - (body_start - resp_buffer);
+                                            
+                                            intercept_and_vault(remote_sock, intercept_filename, source_url, db, body_start, body_len);
+                                            
+                                            // Send confirmation to browser
+                                            char confirmation[2048];
+                                            snprintf(confirmation, sizeof(confirmation),
+                                                "HTTP/1.1 200 OK\r\n"
+                                                "Content-Type: text/html\r\n"
+                                                "Connection: close\r\n\r\n"
+                                                "<html><head><style>"
+                                                "body{background:#0b0e14;color:#6366f1;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;}"
+                                                ".card{background:rgba(255,255,255,0.05);padding:40px;border-radius:24px;border:1px solid rgba(99,102,241,0.2);text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.5);backdrop-filter:blur(10px);}"
+                                                "h1{font-size:32px;margin:0 0 16px 0;}"
+                                                "p{color:#94a3b8;font-size:18px;}"
+                                                "svg{width:64px;height:64px;margin-bottom:24px;color:#6366f1;}"
+                                                "</style></head><body><div class='card'>"
+                                                "<svg fill='none' stroke='currentColor' viewBox='0 0 24 24'><path stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z'></path></svg>"
+                                                "<h1>CipherGuard: Intercepted & Locked</h1>"
+                                                "<p><b>%s</b> has been natively encrypted and safely stored in your vault.</p>"
+                                                "</div></body></html>", intercept_filename);
+                                            send(client_sock, confirmation, strlen(confirmation), 0);
+                                        } else {
+                                            // Normal Passthrough Mode 
+                                            send(client_sock, resp_buffer, b_recv, 0);
+                                            while ((b_recv = recv(remote_sock, resp_buffer, MAX_BYTES - 1, 0)) > 0) {
+                                                send(client_sock, resp_buffer, b_recv, 0);
+                                                response_size += b_recv;
+                                                bzero(resp_buffer, MAX_BYTES);
+                                            }
                                         }
                                     }
                                 }
 
-                                int pipefd[2];
-                                pid_t intercept_pid = -1;
-
-                                if (should_intercept) {
-                                    if (pipe(pipefd) < 0) {
-                                        perror("Pipe creation failed");
-                                    } else {
-                                        intercept_pid = fork();
-                                        if (intercept_pid == 0) {
-                                            // Secure Child Pipeline Process
-                                            close(pipefd[1]); // Close write end
-                                            dup2(pipefd[0], STDIN_FILENO); // STDIN directly mapped to pipe!
-                                            
-                                            // Step 7: Stream directly cleanly through cross-container network API endpoints natively!
-                                            char curl_cmd[1024];
-                                            snprintf(curl_cmd, sizeof(curl_cmd), 
-                                                "curl -X POST http://api:8000/api/vault/share/generate "
-                                                "-F 'file=@-;filename=\"%s\"' "
-                                                "-F 'expiry_hours=24'", intercept_filename);
-                                            
-                                            execlp("sh", "sh", "-c", curl_cmd, NULL);
-                                            exit(1);
-                                        }
-                                        close(pipefd[0]); // Parent exclusively writes
-                                    }
-                                }
-
-                                // Initial First Block Router (Split Body from Headers)
-                                char *body_offset = NULL;
-                                int bytes_to_push = b_recv;
-                                
-                                if (should_intercept) {
-                                    body_offset = strstr(resp_buffer, "\r\n\r\n");
-                                    if (body_offset) {
-                                        body_offset += 4;
-                                        bytes_to_push = b_recv - (body_offset - resp_buffer);
-                                    }
-                                }
-
-                                if (bytes_to_push > 0) {
-                                    if (should_intercept && intercept_pid > 0) {
-                                        if (body_offset) write(pipefd[1], body_offset, bytes_to_push);
-                                    } else {
-                                        send(client_sock, resp_buffer, b_recv, 0); // Passthrough unmodified completely
-                                    }
-                                }
-
-                                // Passive Secondary Continuous Block Receiver
-                                bzero(resp_buffer, MAX_BYTES);
-                                b_recv = recv(remote_sock, resp_buffer, MAX_BYTES - 1, 0);
-
-                                while (b_recv > 0) {
-                                    if (should_intercept && intercept_pid > 0) {
-                                        // Massive pure throughput push straight onto OS Pipeline
-                                        write(pipefd[1], resp_buffer, b_recv);
-                                    } else {
-                                        send(client_sock, resp_buffer, b_recv, 0);
-                                    }
-                                    
-                                    response_size += b_recv;
-                                    bzero(resp_buffer, MAX_BYTES);
-                                    b_recv = recv(remote_sock, resp_buffer, MAX_BYTES - 1, 0);
-                                }
-
-                                if (should_intercept) {
-                                    if (intercept_pid > 0) {
-                                        close(pipefd[1]); // Flushes STDIN EOF down to child securely
-                                    }
-                                    
-                                    char fallbk[1024];
-                                    snprintf(fallbk, sizeof(fallbk),
-                                        "HTTP/1.1 200 OK\r\n"
-                                        "Content-Type: text/html\r\n"
-                                        "Connection: close\r\n\r\n"
-                                        "<html><body style='background:#0f1117;color:#6366f1;font-family:sans-serif;text-align:center;padding-top:100px;'>"
-                                        "<h1>NetShield Vault Security</h1>"
-                                        "<p><b>%s</b> was actively intercepted and natively isolated inside your Secure Share Vault.</p>"
-                                        "</body></html>", intercept_filename);
-                                    send(client_sock, fallbk, strlen(fallbk), 0);
-                                }
-
-                                if (db) log_to_db(db, req->host, req->method, status_code, bytes_recv, response_size, client_ip, should_intercept ? 1 : 0);
+                                if (db) log_to_db(db, req->host, req->method, req->path, status_code, bytes_recv, response_size, client_ip, should_intercept ? 1 : 0);
                                 close(remote_sock);
                             } else {
                                 char *err = "HTTP/1.1 500 Internal Server Error\r\n\r\n";
                                 send(client_sock, err, strlen(err), 0);
-                                if (db) log_to_db(db, req->host, req->method, 500, bytes_recv, strlen(err), client_ip, 0);
+                                if (db) log_to_db(db, req->host, req->method, req->path, 500, bytes_recv, strlen(err), client_ip, 0);
                             }
                         }
                         free(forward_buf);
@@ -378,6 +349,22 @@ void* worker_thread(void* arg) {
             }
         }
         close(client_sock);
+        sem_post(&worker_sem); // Release slot
+
+        // Periodically log utilization (Concurrency Hardening telemetry)
+        static int calls = 0;
+        if (db && ++calls % 10 == 0) {
+            int active_count = 0;
+            sem_getvalue(&worker_sem, &active_count);
+            char val[16];
+            snprintf(val, sizeof(val), "%d", 50 - active_count);
+            
+            char sql[256];
+            snprintf(sql, sizeof(sql), "INSERT OR REPLACE INTO system_stats (stat_key, stat_value) VALUES ('active_workers', '%s');", val);
+            pthread_mutex_lock(&log_mutex);
+            sqlite3_exec(db, sql, 0, 0, NULL);
+            pthread_mutex_unlock(&log_mutex);
+        }
     }
     return NULL;
 }
@@ -390,6 +377,8 @@ int main() {
     db_path_global = getenv("DB_PATH");
     if (db_path_global == NULL) db_path_global = "/data/netshield.db";
 
+    sem_init(&worker_sem, 0, 50); // Hard Limit to 50 concurrent Workers
+    
     pthread_t threads[NUM_THREADS];
     for (int i = 0; i < NUM_THREADS; i++) {
         pthread_create(&threads[i], NULL, worker_thread, NULL);

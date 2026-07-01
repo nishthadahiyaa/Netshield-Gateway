@@ -1,11 +1,11 @@
 import React from 'react';
-import { Shield, LayoutDashboard, ShieldAlert, FolderLock, Settings } from 'lucide-react';
+import { Shield, LayoutDashboard, ShieldAlert, FolderLock, Settings, LogOut } from 'lucide-react';
 
-export default function Sidebar({ activeTab, setActiveTab }) {
+export default function Sidebar({ activeTab, setActiveTab, onLogout }) {
   const navItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'threats', label: 'Threats', icon: ShieldAlert },
-    { id: 'vault', label: 'Secure Vault', icon: FolderLock },
+    { id: 'dashboard', label: 'Activity', icon: LayoutDashboard },
+    { id: 'threats', label: 'Security', icon: ShieldAlert },
+    { id: 'vault', label: 'Vault', icon: FolderLock },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -31,6 +31,13 @@ export default function Sidebar({ activeTab, setActiveTab }) {
           );
         })}
       </nav>
+
+      <div className="sidebar-footer" style={{ marginTop: 'auto', padding: '20px' }}>
+        <div className="nav-item danger" onClick={onLogout} style={{ opacity: 0.6 }}>
+          <LogOut size={20} />
+          <span>Exit Gateway</span>
+        </div>
+      </div>
     </aside>
   );
 }

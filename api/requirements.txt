@@ -5,3 +5,7 @@ python-dotenv
 websockets
 requests
 python-multipart
+python-jose[cryptography]
+passlib
+scikit-learn
+pandas

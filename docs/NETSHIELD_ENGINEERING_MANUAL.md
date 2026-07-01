@@ -1,2575 +1,2779 @@
-# NetShield Engineering Manual
+# Part 1: Project Overview + Architecture
 
-Version: 1.0  
-Audience: Beginners, students, and engineers onboarding to the NetShield codebase  
-Codebase root: `Netshield/`  
+# Table of Contents
+
+- [Part 1: Project Overview + Architecture](#part-1-project-overview-+-architecture)
+  - [1) Problem & Motivation (Very Deep)](#1-problem-&-motivation-very-deep)
+  - [2) Evolution of Idea](#2-evolution-of-idea)
+  - [3) Full System Architecture](#3-full-system-architecture)
+  - [4) Data Flow (Step by Step, End to End)](#4-data-flow-step-by-step,-end-to-end)
+  - [5) Trade-offs (Scalability vs Simplicity, Performance vs Development Speed)](#5-trade-offs-scalability-vs-simplicity,-performance-vs-development-speed)
+  - [6) Exact Problem NetShield Solves, Domain Context, and Real-World Scenarios](#6-exact-problem-netshield-solves,-domain-context,-and-real-world-scenarios)
+  - [7) Part 2: Initial Idea to Final System Reconstruction](#7-part-2-initial-idea-to-final-system-reconstruction)
+  - [8) Part 3: Core Mental Model (Simple Terms, Full Traceability)](#8-part-3-core-mental-model-simple-terms,-full-traceability)
+- [PART 2: SYSTEM ARCHITECTURE (VERY DEEP)](#part-2-system-architecture-very-deep)
+  - [Component Map (Top-Level)](#component-map-top-level)
+  - [2.1 Proxy Layer](#21-proxy-layer)
+  - [2.2 Request Parsing Layer](#22-request-parsing-layer)
+  - [2.3 Rule Engine / Filtering Layer](#23-rule-engine--filtering-layer)
+  - [2.4 Logging / Storage Layer](#24-logging--storage-layer)
+  - [2.5 Config / Control Layer](#25-config--control-layer)
+  - [DATA FLOW (CRITICAL)](#data-flow-critical)
+  - [Canonical Trace](#canonical-trace)
+  - [DESIGN DECISIONS](#design-decisions)
+  - [Why Proxy-Based Approach?](#why-proxy-based-approach?)
+  - [Why This Parsing Method?](#why-this-parsing-method?)
+  - [Why This Rule Structure?](#why-this-rule-structure?)
+  - [Cross-Cutting Internal Decisions](#cross-cutting-internal-decisions)
+- [PART 3: LOW-LEVEL IMPLEMENTATION (3X DEEPER)](#part-3-low-level-implementation-3x-deeper)
+  - [1) REQUEST HANDLING](#1-request-handling)
+  - [2) PARSING LOGIC](#2-parsing-logic)
+  - [3) RULE ENGINE (MOST IMPORTANT, DEEPEST)](#3-rule-engine-most-important,-deepest)
+  - [4) RESPONSE HANDLING](#4-response-handling)
+- [PART 4: COMPLETE PROJECT TIMELINE](#part-4-complete-project-timeline)
+  - [Phase 1: Basic Proxy (Day 1 to early prototype)](#phase-1-basic-proxy-day-1-to-early-prototype)
+  - [Phase 2: Add Parsing (from raw relay to structured request control)](#phase-2-add-parsing-from-raw-relay-to-structured-request-control)
+  - [Phase 3: Add Filtering (policy engine emergence)](#phase-3-add-filtering-policy-engine-emergence)
+  - [Phase 4: Optimization and Hardening (concurrency, reliability, live operations)](#phase-4-optimization-and-hardening-concurrency,-reliability,-live-operations)
+  - [Phase 5: Logging, Scaling Direction, and Platform Convergence](#phase-5-logging,-scaling-direction,-and-platform-convergence)
+  - [Phase 6: Current State and Near-Future Refactor Arc](#phase-6-current-state-and-near-future-refactor-arc)
+  - [Timeline Summary (Story in One Line per Phase)](#timeline-summary-story-in-one-line-per-phase)
+  - [Part 4 Extended: Deeper Episode-by-Episode Reconstruction](#part-4-extended-deeper-episode-by-episode-reconstruction)
+  - [Phase 1A: “Make It Relay” Episode](#phase-1a-“make-it-relay”-episode)
+  - [Phase 1B: “Keep It Alive Under Concurrency” Episode](#phase-1b-“keep-it-alive-under-concurrency”-episode)
+  - [Phase 2A: Parsing Becomes a First-Class Concern](#phase-2a-parsing-becomes-a-first-class-concern)
+  - [Phase 2B: Reconstruction and Canonical Forwarding](#phase-2b-reconstruction-and-canonical-forwarding)
+  - [Phase 3A: Threat Filtering Prototype](#phase-3a-threat-filtering-prototype)
+  - [Phase 3B: External Feed Ingestion and Policy Operations](#phase-3b-external-feed-ingestion-and-policy-operations)
+  - [Phase 4A: From Thread-Per-Request to Controlled Worker Architecture](#phase-4a-from-thread-per-request-to-controlled-worker-architecture)
+  - [Phase 4B: Observability Convergence (REST + WebSocket)](#phase-4b-observability-convergence-rest-+-websocket)
+  - [Phase 5A: Vault Evolution from Experimental Crypto to Secure Pipeline](#phase-5a-vault-evolution-from-experimental-crypto-to-secure-pipeline)
+  - [Phase 5B: Security Surface Hardening and Access Control](#phase-5b-security-surface-hardening-and-access-control)
+  - [Phase 6A: Integration Debt Becomes the Main Engineering Problem](#phase-6a-integration-debt-becomes-the-main-engineering-problem)
+  - [Phase 6B: Probable Future Refactor Sequence](#phase-6b-probable-future-refactor-sequence)
+  - [Expanded Retrospective: What the Team Likely Learned](#expanded-retrospective-what-the-team-likely-learned)
+- [PART 5: ENGINEERING DECISIONS](#part-5-engineering-decisions)
+  - [Decision 1: Build a native proxy core in C instead of implementing traffic-plane logic in Python](#decision-1-build-a-native-proxy-core-in-c-instead-of-implementing-traffic-plane-logic-in-python)
+  - [Decision 2: Use queue + worker pool + semaphore instead of thread-per-request](#decision-2-use-queue-+-worker-pool-+-semaphore-instead-of-thread-per-request)
+  - [Decision 3: Keep parsing explicit and strict with custom parser modules](#decision-3-keep-parsing-explicit-and-strict-with-custom-parser-modules)
+  - [Decision 4: Evaluate rules locally in proxy against SQLite rather than calling API per request](#decision-4-evaluate-rules-locally-in-proxy-against-sqlite-rather-than-calling-api-per-request)
+  - [Decision 5: Use shared SQLite file across proxy and API](#decision-5-use-shared-sqlite-file-across-proxy-and-api)
+  - [Decision 6: Mix ORM and raw SQL in API layer](#decision-6-mix-orm-and-raw-sql-in-api-layer)
+  - [Decision 7: Threat intelligence ingestion via streaming + chunked inserts](#decision-7-threat-intelligence-ingestion-via-streaming-+-chunked-inserts)
+  - [Decision 8: Real-time model = REST snapshot + WebSocket deltas](#decision-8-real-time-model-=-rest-snapshot-+-websocket-deltas)
+  - [Decision 9: Integrate vault encryption through subprocess bridge to native binary](#decision-9-integrate-vault-encryption-through-subprocess-bridge-to-native-binary)
+  - [Decision 10: Add interception workflow in proxy response path](#decision-10-add-interception-workflow-in-proxy-response-path)
+  - [Decision 11: Introduce auth gating and route-level protection](#decision-11-introduce-auth-gating-and-route-level-protection)
+  - [Decision 12: Keep scaling architecture local-first and defer heavy infra](#decision-12-keep-scaling-architecture-local-first-and-defer-heavy-infra)
+- [PART 6: CHALLENGES](#part-6-challenges)
+  - [Challenge 1: Performance pressure in proxy hot path](#challenge-1-performance-pressure-in-proxy-hot-path)
+  - [Challenge 2: Parsing failures on malformed and fragmented inputs](#challenge-2-parsing-failures-on-malformed-and-fragmented-inputs)
+  - [Challenge 3: Rule matching correctness vs simplicity](#challenge-3-rule-matching-correctness-vs-simplicity)
+  - [Challenge 4: SQLite contention and contract drift](#challenge-4-sqlite-contention-and-contract-drift)
+  - [Challenge 5: Real-time telemetry consistency](#challenge-5-real-time-telemetry-consistency)
+  - [Challenge 6: Interception reliability and UX truthfulness](#challenge-6-interception-reliability-and-ux-truthfulness)
+  - [Challenge 7: Crypto pipeline and subprocess contract fragility](#challenge-7-crypto-pipeline-and-subprocess-contract-fragility)
+  - [Challenge 8: Scaling concerns beyond local-first envelope](#challenge-8-scaling-concerns-beyond-local-first-envelope)
+- [PART 7: LIMITATIONS](#part-7-limitations)
+  - [Limitation 1: Full HTTP method/protocol compatibility is not guaranteed](#limitation-1-full-http-methodprotocol-compatibility-is-not-guaranteed)
+  - [Limitation 2: Partial request assembly is not fully robust in modern proxy path](#limitation-2-partial-request-assembly-is-not-fully-robust-in-modern-proxy-path)
+  - [Limitation 3: Domain matching is mostly exact-match with light normalization](#limitation-3-domain-matching-is-mostly-exact-match-with-light-normalization)
+  - [Limitation 4: Schema drift can silently impact security behavior](#limitation-4-schema-drift-can-silently-impact-security-behavior)
+  - [Limitation 5: Logging and policy checks share SQLite contention surface](#limitation-5-logging-and-policy-checks-share-sqlite-contention-surface)
+  - [Limitation 6: Interception relies on heuristics, not deep content intelligence](#limitation-6-interception-relies-on-heuristics,-not-deep-content-intelligence)
+  - [Limitation 7: CONNECT tunnel visibility ends after establishment](#limitation-7-connect-tunnel-visibility-ends-after-establishment)
+  - [Limitation 8: Real-time dashboard can show short-lived skew](#limitation-8-real-time-dashboard-can-show-short-lived-skew)
+  - [Limitation 9: Control-plane protections are strong but not globally distributed](#limitation-9-control-plane-protections-are-strong-but-not-globally-distributed)
+  - [Limitation 10: Vault lifecycle semantics are operationally useful but not fully transactional across all edges](#limitation-10-vault-lifecycle-semantics-are-operationally-useful-but-not-fully-transactional-across-all-edges)
+  - [Limitation 11: Scalability architecture is intentionally deferred](#limitation-11-scalability-architecture-is-intentionally-deferred)
+  - [Limitation 12: Integration complexity is now the primary risk surface](#limitation-12-integration-complexity-is-now-the-primary-risk-surface)
+  - [Limitation Summary in One Statement](#limitation-summary-in-one-statement)
+- [PART 8: END-TO-END FLOW](#part-8-end-to-end-flow)
+  - [8.1 Primary Request Path (Gateway Traffic)](#81-primary-request-path-gateway-traffic)
+  - [8.2 Flow Integrity Notes (Why this flow can drift)](#82-flow-integrity-notes-why-this-flow-can-drift)
+- [PART 9: MOST IMPORTANT FILES](#part-9-most-important-files)
+  - [9.1 Core Runtime Files](#91-core-runtime-files)
+  - [9.2 Entry Points](#92-entry-points)
+  - [9.3 Critical Logic Hotspots](#93-critical-logic-hotspots)
+- [PART 10: INTERVIEW PREP](#part-10-interview-prep)
+  - [Q1: Tell me about NetShield.](#q1-tell-me-about-netshield)
+  - [Q2: Why did you build it?](#q2-why-did-you-build-it?)
+  - [Q3: What challenges did you face?](#q3-what-challenges-did-you-face?)
+  - [Q4: What trade-offs did you make?](#q4-what-trade-offs-did-you-make?)
+  - [Q5: How would you scale it?](#q5-how-would-you-scale-it?)
+- [PART 11: SIMPLIFIED REVISION](#part-11-simplified-revision)
+  - [11.1 NetShield in 10 points](#111-netshield-in-10-points)
+  - [11.2 NetShield in 5 points](#112-netshield-in-5-points)
+  - [11.3 NetShield in one paragraph](#113-netshield-in-one-paragraph)
+- [PART 12: FUTURE IMPROVEMENTS](#part-12-future-improvements)
+  - [12.1 Scalability Improvements](#121-scalability-improvements)
+  - [12.2 Security Upgrades](#122-security-upgrades)
+  - [12.3 Architecture Improvements](#123-architecture-improvements)
+  - [12.4 Suggested Implementation Order](#124-suggested-implementation-order)
+- [PART 4: ADVANCED ENGINEERING & PRODUCTION READINESS](#part-4-advanced-engineering-&-production-readiness)
+  - [System Guarantees & Non-Guarantees](#system-guarantees-&-non-guarantees)
+  - [Performance Model (Realistic)](#performance-model-realistic)
+  - [Failure Scenarios & Recovery](#failure-scenarios-&-recovery)
+  - [Threat Model](#threat-model)
+  - [Schema Design Decisions](#schema-design-decisions)
+  - [Testing Strategy](#testing-strategy)
+  - [Deployment Model](#deployment-model)
+  - [Comparison With Alternative Architectures](#comparison-with-alternative-architectures)
+  - [Next Iteration Plan ("If I had 2 more weeks")](#next-iteration-plan-"if-i-had-2-more-weeks")
+
+
+## 1) Problem & Motivation (Very Deep)
+
+NetShield exists at the intersection of three recurring operational pain points that usually get solved in isolation but almost never get solved well together in small-to-medium engineering teams. The first pain point is network policy enforcement, where teams want to block known malicious domains and tracking infrastructure at a gateway layer without deploying heavyweight enterprise appliances. The second pain point is observability, where teams may have a blocklist but cannot answer basic forensic questions like what got blocked, what got through, and how traffic behavior changes over time. The third pain point is secure artifact handling, where potentially sensitive or suspicious downloaded payloads need encrypted handling and controlled retrieval, not casual filesystem sprawl. In this repository, those three pains are intentionally connected into one lifecycle rather than treated as separate products.
+
+You can see this design intent encoded directly in `docker-compose.yml`, which wires `proxy`, `api`, and `frontend` as first-class peer services, with shared state through `/data/netshield.db` and `/vault`. The architecture is not accidental glue code. It is a deliberate attempt to make enforcement, telemetry, and secure payload workflow mutually reinforcing. The proxy in `proxy/main.c` can block and log. The API in `api/main.py` plus `api/routers/traffic.py` and `api/websockets_manager.py` can expose and stream those logs. The vault in `api/routers/vault.py` plus `api/encryptor/main.cpp` can secure payloads generated by user upload flows and interception flows. The frontend in `frontend/src/components/Dashboard.jsx`, `frontend/src/components/Threats.jsx`, and `frontend/src/components/Vault.jsx` can present this as one operator experience rather than three disconnected utilities.
+
+A major reason this problem matters is that security controls without explainability become organizationally fragile. Teams lose trust in controls they cannot inspect. If a domain is blocked, operators need to verify that this was due to policy and not due to random network failure. If a threat feed update happened, operators need to verify the impact in actual traffic behavior. If a file is intercepted and vaulted, operators need confidence that cryptographic operations actually completed and that retrieval semantics are enforceable. That trust loop requires traceability from raw network event to UI representation. In this project, that traceability is implemented through shared data contracts across `proxy/main.c` (writer), `api/routers/traffic.py` (reader/aggregator), `api/websockets_manager.py` (stream bridge), and `frontend/src/components/Dashboard.jsx` (renderer).
+
+The likely trigger for building this system is visible in the mixed but coherent choice of technologies. A pure backend developer would have built all components in Python. A pure systems developer would likely keep everything in C/C++. This repo deliberately splits concerns by capability: C for traffic-plane socket handling in `proxy/main.c`, Python for service-plane orchestration in `api/routers/*.py`, JavaScript/React for interaction in `frontend/src/*`, and C++/OpenSSL for crypto operations in `api/encryptor/main.cpp`. That combination usually appears when the builder is solving a real integration problem, not only a tutorial problem. The code carries signs of iterative practical construction: background polling in `api/websockets_manager.py` to avoid event bus complexity, direct `sqlite3` usage in some routes for fast delivery, and then gradual ORM adoption in `api/models.py`. This is exactly how real systems evolve under delivery pressure.
+
+In real-world use, the system can act as a controlled security gateway lab, a prototype SOC dashboard, an educational security platform, or a hiring-project demonstration of end-to-end engineering depth. A lab user can route browser traffic through the proxy on `${PROXY_PORT:-8888}` defined in `docker-compose.yml`, watch live request counts and blocked trends in `frontend/src/components/Dashboard.jsx`, refresh threat intel from public feeds via `api/routers/threats.py` and `api/threat_updater.py`, and use the vault panel in `frontend/src/components/Vault.jsx` to encrypt and share payloads through tokenized workflows. The problem it solves is not “how to block one domain” but “how to operationalize policy + evidence + secure handling in one coherent developer-owned system.”
+
+The pain points addressed are practical and specific:
+
+- Manual blocklists are stale and untrustworthy without refresh pipelines, addressed in `api/threat_updater.py` and `api/routers/threats.py`.
+- Proxy behavior is opaque without event persistence, addressed by `proxy/main.c:log_to_db(...)` into `traffic_logs`.
+- Historical visibility is weak without query endpoints, addressed by `api/routers/traffic.py` endpoints `/logs`, `/stats`, and `/chart`.
+- Live operations are clumsy without push updates, addressed by WebSocket route `/api/traffic/live` in `api/routers/traffic.py` and broadcaster logic in `api/websockets_manager.py`.
+- File handling is risky without encryption and constrained retrieval, addressed by `api/routers/vault.py` using native binary calls to `api/encryptor/main.cpp`.
+
+The motivation is also architectural: reducing cognitive fragmentation. In many teams, proxy rules live in one place, telemetry in another stack, and secure file workflows in yet another utility. NetShield’s motivational premise is that these are all manifestations of one defensive workflow and should be modeled in one codebase with explicit contracts and operator feedback loops.
+
+## 2) Evolution of Idea
+
+The initial naive architecture for this class of problem is usually one of two forms. The first naive form is “proxy only.” In that model, a developer writes or configures a proxy that blocks certain hosts and perhaps prints logs to stdout. This is cheap to start but quickly collapses operationally because logs are ephemeral, hard to aggregate, and impossible to visualize in real time for non-terminal users. The second naive form is “dashboard only,” where a backend periodically ingests feeds and exposes chart data, but there is no real enforcement point that can make immediate network decisions. That model looks clean in demos but lacks practical control.
+
+This repository shows evidence of moving beyond both naive forms. The presence of an alternate proxy implementation in `Proxy server/proxyserver.c` and a primary runtime proxy in `proxy/main.c` suggests that the project likely began with simpler proxy experiments and later moved toward integrated policy + logging + interception behavior. The older style in `Proxy server/proxyserver.c` emphasizes cache behavior and GET request handling with LRU semantics. The primary implementation in `proxy/main.c` emphasizes policy lookup against threat intelligence table, connection handling for CONNECT, and telemetry logging into shared DB. That shift indicates maturation from “can I relay HTTP traffic” toward “can I enforce and observe security policy in a sustained system.”
+
+Similarly, the API likely evolved from pure route utilities into a system bridge. `api/main.py` includes explicit startup initialization and background task orchestration (`asyncio.create_task(poll_database_for_updates())`), which is not needed in trivial CRUD apps. The route split into `api/routers/traffic.py`, `api/routers/threats.py`, and `api/routers/vault.py` reflects bounded concerns rather than one monolithic route file. That is a maturity sign: the codebase is not only adding features, it is organizing features around domain responsibilities.
+
+The threat pipeline evolution is also visible. A naive threat approach would hardcode a static list in memory. This project instead pulls from remote sources in `api/threat_updater.py` using two feeds (`STEVENBLACK_HOSTS_URL` and `URLHAUS_URL`) and persists updates into SQLite so that proxy decisions can use current policy without restarts. The addition of status endpoints in `api/routers/threats.py` (`/status`, `/stats`, `/recent`) shows a second-stage maturity move: once ingestion exists, operators need introspection into ingestion quality and freshness.
+
+Vault evolution appears to have moved from standalone encryption experimentation to integrated service workflows. The `encrypty/` folder is a separate C++ project with process management and simple byte-shift crypto-like behavior (`encrypty/src/app/encryptDecrypt/Cryption.cpp`), while the API-integrated vault uses `api/encryptor/main.cpp` with AES-GCM and PBKDF2. That indicates conceptual progression: from experimenting with parallelized file transformations toward using cryptographically robust primitives in a service-consumable binary interface. This is not just feature addition; it is improvement in security model sophistication.
+
+The frontend evolution similarly suggests iterative enrichment. A naive UI would only fetch `/stats` on interval and render static counts. `frontend/src/components/Dashboard.jsx` does baseline fetch plus websocket stream plus delayed chart refresh logic to absorb backend aggregation timing. `frontend/src/components/Threats.jsx` includes refresh triggering, status polling, domain validation interactions, source breakdown display, and recent threat records. `frontend/src/components/Vault.jsx` supports dual modes (personal password mode and share-link mode), modal credential prompts, and file card lifecycle semantics. These are signs that the team matured from data display into operator workflow design.
+
+Thinking matured in at least four concrete ways visible in code:
+
+1. From passive logging to actionable telemetry  
+   The background broadcaster in `api/websockets_manager.py` converts stored events into live UI updates, enabling real-time operations rather than post-facto inspection.
+
+2. From static policy to refreshable intelligence  
+   `api/threat_updater.py` plus `api/routers/threats.py` makes policy sources external and updatable, reducing stale defenses.
+
+3. From ad hoc file handling to encrypted workflow  
+   `api/routers/vault.py` delegates cryptographic primitives to `api/encryptor/main.cpp`, adding authenticated encryption and token-based retrieval patterns.
+
+4. From single-runtime mindset to distributed component reasoning  
+   `docker-compose.yml` and shared volumes indicate recognition that this system’s value comes from runtime cooperation, not from any one component alone.
+
+Alternatives likely considered during this evolution include using a full external database, a message broker for events, and a monolithic language rewrite. The repository chose not to adopt those heavier alternatives yet, likely to preserve local deploy simplicity and educational transparency. SQLite in `api/database.py` and direct C sqlite integration in `proxy/main.c` keep setup friction low while proving architecture shape. That is a valid iteration strategy as long as schema discipline improves over time.
+
+## 3) Full System Architecture
+
+The architecture in this repository is no longer a simple three-box model. It is now a layered enforcement and control platform with six active architectural zones: an ingress enforcement zone, a shared persistence zone, an orchestration and policy zone, a real-time telemetry zone, an operator interaction zone, and a native cryptography zone. This layered reading is essential because many subtle bugs appear only at boundaries between zones and are invisible when a contributor reads one file in isolation.
+
+The ingress enforcement zone is implemented primarily in `proxy/main.c` and secondarily in parser helpers `proxy/proxy_parse.c` and `proxy/proxy_parse.h`. The persistence zone is anchored by SQLite schema and runtime file sharing through `schema.sql`, `api/database.py`, and `docker-compose.yml` volume configuration. The orchestration and policy zone lives in `api/main.py`, `api/routers/threats.py`, `api/threat_updater.py`, and `api/routers/auth.py`. The telemetry zone spans `api/websockets_manager.py`, `api/routers/traffic.py`, and anomaly detection logic in `api/anomaly_engine.py` and `api/routers/anomaly.py`. The operator zone is implemented in `frontend/src/App.jsx` and feature components in `frontend/src/components`. The native cryptography zone is the C++ binary in `api/encryptor/main.cpp` invoked from Python routes in `api/routers/vault.py`.
+
+This structure was not chosen for academic elegance alone. It is the result of internal decision pressure between speed and control. The project needs low-level network control that is difficult to do cleanly in high-level frameworks, but it also needs rapid endpoint iteration and user-facing workflows that are slower to ship in pure C/C++. The architecture therefore accepts cross-language boundaries and pays the operational complexity cost in exchange for practical delivery.
+
+### 3.1 Ingress Enforcement Architecture: Deep Internal Design (`proxy/main.c`)
+
+The ingress zone starts with a deliberate concurrency model. Instead of spawning one thread per accepted connection, `proxy/main.c` uses a bounded queue (`client_queue`) plus fixed worker threads (`NUM_THREADS`). In addition, it introduces a semaphore gate (`worker_sem`) to cap active processing bursts. This dual mechanism is an internal decision that balances two different overload risks. The queue protects accept-loop integrity and smooths short bursts. The semaphore protects downstream operations such as database writes and interception subprocess flows from unbounded concurrent contention. If only queue existed, workers could still saturate expensive branches. If only semaphore existed without queue coordination, accept path could degrade earlier.
+
+The request path decision point is branch-first by protocol form. CONNECT requests are treated as tunnel candidates and use `handle_https(...)` with `select(...)` loop for bidirectional relay. Non-CONNECT requests are parsed and reconstructed through parser utilities. This split avoids the most common architectural mistake in beginner proxies, which is trying to handle all request shapes through one string manipulation path. That beginner approach fails quickly on HTTPS tunnels and fragmented headers. Here the split is explicit and maintainable, which is a strong internal decision.
+
+Policy decisions are local and synchronous in `is_domain_blocked(...)`. The proxy intentionally avoids per-request RPC calls to API for policy checking. This is a latency and reliability choice. In a gateway, policy lookup must remain available even if API has temporary pressure. The tradeoff is schema coupling. The proxy query currently expects `is_active` semantics in `threats`, which means schema drift can silently disable blocking if contracts diverge. This is an edge-case class that architectural docs must highlight because it appears as “policy weakness” while root cause is “data contract mismatch.”
+
+Logging is performed inside traffic path through `log_to_db(...)`. The code adds a mutex (`log_mutex`) around sqlite execution to reduce contention hazards. This is a practical stability decision, though it also serializes write sections and may become throughput bottleneck under high load. The internal decision here favors correctness and reduced lock errors over maximal parallel write throughput. That is the right default for prototype and moderate scale, but future high-load paths should consider write batching or a dedicated logging queue worker.
+
+A distinctive sub-architecture is interception routing. When response headers indicate downloadable or binary payloads, proxy invokes interception helper path and vault integration instead of transparent pass-through. It determines interception candidates via header heuristics (`Content-Disposition`, selected MIME signatures) in `proxy/main.c`. This is intentionally heuristic rather than full deep content inspection. The reason is cost control. Full payload inspection and sandboxing would require much heavier compute and complexity. The current decision provides useful security behavior with lower engineering overhead, but false positives and false negatives are inevitable edge cases. False positives can interrupt normal file delivery and surprise users. False negatives can miss suspicious payloads due to fragmented headers or uncommon MIME labels.
+
+Another internal decision is user-facing confirmation page generation after interception. Instead of silently dropping response, proxy returns an HTML confirmation indicating file was isolated. This improves operator understanding and avoids “download just failed” confusion. The edge case is when interception upload to API fails but confirmation still returns success-like message. A hardened architecture would condition confirmation on verifiable downstream persistence success.
+
+### 3.2 Shared Persistence and Contract Layer (`schema.sql`, `api/database.py`, `api/models.py`)
+
+The persistence architecture is a shared-file SQLite strategy with cross-language read/write. This decision is central to why this repository is approachable and fast to run locally. One mounted DB file allows C proxy, Python API, and background tasks to coordinate state without external database infrastructure. In `docker-compose.yml`, this is realized through the `netshield-data` volume mounted into both proxy and api services.
+
+The strength of this decision is deployment simplicity and operational transparency. The weakness is that contract governance becomes critical because there is no migration service enforcing field compatibility automatically. The code currently includes mixed evidence of schema contract evolution. `schema.sql` still contains field names like `threat_category` and `date_added` in `threats`, while code paths in `api/models.py`, `api/threat_updater.py`, `api/routers/threats.py`, and `proxy/main.c` refer to `category`, `added_timestamp`, and `is_active`. This is an architectural edge case with high impact. If the runtime DB was initialized from older schema and not reconciled, policy queries and inserts can fail or silently underperform.
+
+Internal decision logic appears to rely on `models.Base.metadata.create_all(...)` in `api/main.py` to fill missing structures. This helps bootstrap but does not fully solve column rename or type migration. The key architectural takeaway is that this persistence layer currently behaves like a shared mutable contract surface where strict migration discipline is needed for reliability.
+
+A second design decision is using both ORM and raw sqlite access in API modules. `api/routers/traffic.py` uses ORM for traffic queries, while `api/routers/threats.py` frequently uses direct sqlite3 calls. This mixed mode is likely a pragmatic velocity choice: ORM for evolving models and direct SQL for quick operational queries and source-specific inserts. The tradeoff is cognitive overhead and risk of inconsistent assumptions.
+
+### 3.3 API Orchestration and Security Control Plane (`api/main.py`, `api/routers/*`, `api/auth_utils.py`)
+
+The API architecture has evolved from simple route host to active control plane. In `api/main.py`, initialization now includes authentication seeding and hash migration behavior for admin user via `auth_utils`. This is a meaningful internal shift. Earlier versions of such systems often leave authentication as future work. Here, auth is integrated with startup and route dependencies, which indicates architectural hardening intent.
+
+Another key control-plane decision is middleware-based rate limiting in `api/main.py` (`RateLimiterMiddleware`). It uses simple in-memory sliding window keyed by client IP. This is a lightweight protection pattern suitable for single-instance deployment. The edge case is that this limiter is process-local and not distributed. In horizontally scaled deployments, each instance enforces independently, which can weaken global guarantees.
+
+Route architecture is domain-sliced. `api/routers/auth.py` controls login/token lifecycle, `api/routers/traffic.py` exposes observability surfaces, `api/routers/threats.py` controls policy updates and checks, `api/routers/vault.py` handles secure file workflows, and `api/routers/anomaly.py` exposes anomaly telemetry. This modularity reduces accidental coupling and allows targeted hardening by domain.
+
+Internal decision on access control is route-level dependency injection using `Depends(auth_utils.get_current_user)` in high-value endpoints. This is a practical middle-ground between global middleware auth and open access. It keeps route intent explicit. Edge case arises when a route accidentally omits dependency, creating inconsistent security posture. A future architectural improvement is policy linting or tests that verify all sensitive prefixes enforce auth consistently.
+
+### 3.4 Real-Time Telemetry and Anomaly Architecture (`api/websockets_manager.py`, `api/anomaly_engine.py`, `api/routers/traffic.py`, `frontend/src/components/Dashboard.jsx`)
+
+The telemetry architecture uses dual-channel delivery: baseline REST and incremental websocket stream. Baseline data endpoints in `api/routers/traffic.py` provide deterministic state snapshots for page load. Incremental websocket updates from `api/websockets_manager.py` provide near-real-time responsiveness. This hybrid pattern is a strong internal decision because pure websocket architectures can suffer state bootstrap race problems, while pure polling architectures suffer latency and overhead.
+
+`poll_database_for_updates()` in `api/websockets_manager.py` runs periodic queries for rows with ID greater than `last_seen_id`. This is intentionally simple and robust for SQLite-backed systems. Alternatives include DB triggers, message brokers, or CDC pipelines. Those alternatives improve scalability but raise operational complexity significantly. The chosen approach likely reflects explicit decision to maximize reliability and readability first.
+
+A subtle architectural edge case is backpressure behavior with many websocket clients. Current broadcaster loops through active connections and sends payloads sequentially. If one connection is slow or unstable, broadcast latency to others may increase. Future evolution could include per-connection queues or async gather patterns with timeout/error isolation.
+
+Anomaly telemetry adds another layer. `frontend/src/components/Dashboard.jsx` now calls `/api/anomaly/analyze` via authenticated fetch and periodically refreshes anomaly cards. This creates a side-channel of intelligence distinct from raw traffic counters. The architecture decision here is to augment deterministic logs with heuristic signals. The tradeoff is model drift and false positive management. Operators need clear severity semantics and explanation fields, otherwise anomaly cards can reduce trust instead of improving it.
+
+### 3.5 Threat Intelligence Lifecycle Architecture (`api/threat_updater.py`, `api/routers/threats.py`, `proxy/main.c`)
+
+Threat architecture combines manual trigger with streaming parse ingestion. In `api/threat_updater.py`, feed retrieval uses `requests.get(..., stream=True)` and chunked insertion with `commit_batch(...)`. This is an internal decision oriented toward memory efficiency and SQLite responsiveness for large host files. Naive full-file parsing would be simpler code but risk large memory spikes and delayed commits.
+
+The updater stores source metadata and writes telemetry summary into `threat_intel_stats`. This allows UI and API to expose not just domain count but update freshness. The decision to include telemetry table is important because policy pipelines without telemetry are operationally blind.
+
+Threat refresh trigger in `api/routers/threats.py` uses background task and in-memory `sync_state` lock to prevent concurrent refresh runs in one process. This choice is simple and effective for single instance deployments. Edge case appears in multi-instance deployment where each process has independent sync_state and could run overlapping jobs. If scaling is introduced, this lock mechanism should be moved to shared coordination layer.
+
+Enforcement coupling back into proxy remains immediate through shared DB lookup. That coupling is strength (fast propagation) and risk (schema mismatch impact). Architecture intentionally accepts this to avoid eventual-consistency delays in policy enforcement.
+
+### 3.6 Vault and Crypto Architecture in Depth (`api/routers/vault.py`, `api/encryptor/main.cpp`, `proxy/vault_helper.c`)
+
+Vault architecture uses orchestration layer in Python and cryptographic primitive layer in C++. The reason is separation of concerns and performance/control alignment. Python handles HTTP forms, metadata records, and response policies. C++ handles key derivation, authenticated encryption, and token integrity checks.
+
+`api/encryptor/main.cpp` uses AES-256-GCM with PBKDF2 key derivation and HMAC-SHA256 for token signature flows. This is a strong cryptographic baseline compared to ad hoc schemes. Internal decision to keep output JSON machine-readable enables route-level status handling in `api/routers/vault.py`.
+
+A key architectural edge case is contract strictness between subprocess exit code and stdout JSON status. Inconsistent handling between routes can produce ambiguous outcomes. For example, one route may rely on return code, another may parse JSON status. Hardened architecture should enforce both checks uniformly.
+
+Vault lifecycle management now includes background cleanup in `api/main.py` via `cleanup_expired_vault_items()`. This is an important evolution from pure CRUD style. It acknowledges that encrypted file lifecycle has retention semantics and storage hygiene concerns. The edge case is cleanup race with active download requests. Proper locking or transactional retrieval markers reduce accidental deletion during in-flight transfer.
+
+`proxy/main.c` also interacts with vault via interception helper integration (`vault_helper.h`/`vault_helper.c`). That means vault architecture is not just user-initiated via frontend; it can be traffic-initiated via proxy interception. This dual-ingress model is powerful but increases state and policy complexity, because records may represent user uploads, shared links, or intercepted payloads with different trust assumptions.
+
+### 3.7 Operator Interface Architecture (`frontend/src/App.jsx`, `frontend/src/components/*`, `frontend/src/utils/api.js`)
+
+Frontend architecture now includes authentication-gated shell in `frontend/src/App.jsx`. If token absent, login component renders; otherwise tabbed control panel is shown. This gate changes architecture from open dashboard to authenticated operations console.
+
+`frontend/src/utils/api.js` centralizes authenticated fetch behavior (`authFetch`), which is an internal decision that reduces duplicated token header code and centralizes unauthorized handling semantics. This is better than scattered fetch calls in each component.
+
+Dashboard architecture combines multiple data planes: websocket stream for log deltas, REST stats for richer aggregates, and periodic anomaly polling for heuristic signals. The reason is practical segmentation of data update frequencies and payload sizes. Edge case is overlapping refresh cycles causing transient UI inconsistency. For instance, a websocket log arrives and stats refetch lags, creating short-lived mismatch between table and counters.
+
+Threats UI architecture favors operator control loop design with status polling, manual refresh trigger, and custom domain injection. Vault UI architecture supports dual mode workflows with explicit mode state (`shareMode`, `oneTime`) and modal-based password collection. These are deliberate UX decisions to make security state transitions explicit to users rather than hidden behind one-click automation.
+
+### 3.8 Supporting and Emerging Architecture (`api/anomaly_engine.py`, `api/routers/anomaly.py`, `api/routers/auth.py`)
+
+The repository now includes emerging modules beyond original baseline. `api/anomaly_engine.py` and `api/routers/anomaly.py` indicate expansion into behavior analytics. `api/routers/auth.py` and `api/auth_utils.py` indicate movement toward role-aware and token-based API protection. These additions change architecture from pure telemetry bridge into early-stage security operations platform.
+
+Internal decision logic appears incremental rather than platform rewrite. New capabilities are added as modular routers and utilities while preserving existing flows. This is often the right way to evolve a live codebase because it limits regression risk. The tradeoff is temporary heterogeneity in style and contract rigor.
+
+### 3.9 Architectural Alternatives Rejected or Deferred
+
+The current architecture implicitly rejects or defers several alternatives. It defers a dedicated event broker such as Redis Streams or Kafka for telemetry fan-out, choosing DB polling instead. It defers a centralized external relational database, choosing shared SQLite for deployment simplicity. It defers full protocol-normalized reverse proxy frameworks, choosing custom C socket logic for control and educational transparency. It defers monolithic language unification, choosing best-fit language per layer.
+
+Each deferment carries cost and value. Deferring broker keeps onboarding simple but caps scale ceiling. Deferring external DB keeps local setup trivial but increases schema drift risk. Deferring framework proxy keeps control high but increases responsibility for parser and transport edge cases. Deferring language unification preserves layer optimization but increases cross-language contract burden.
+
+### 3.10 Architectural Risk Register for Contributors
+
+First risk category is schema-contract risk across `schema.sql`, `api/models.py`, direct SQL statements in routes/updater, and proxy queries. Contributors should treat every schema change as cross-language change.
+
+Second risk category is subprocess contract risk between `api/routers/vault.py` and `api/encryptor/main.cpp`. Contributors should enforce strict parsing and exit code agreement.
+
+Third risk category is security posture drift where new routes may skip auth dependency enforcement. Contributors should check route-level protections consistently.
+
+Fourth risk category is performance drift where new telemetry features increase polling and stats query cost. Contributors should measure query patterns before and after changes.
+
+Fifth risk category is interception correctness drift where file-type heuristics and user confirmation behavior diverge from actual vault persistence outcomes.
+
+### 3.11 Final Architecture Interpretation
+
+This architecture should be interpreted as intentionally pragmatic and layered, not accidental and fragmented. It has clearly identifiable core lanes and increasingly explicit security/ops layers. The next maturity step is contract hardening, not architectural replacement. Most future reliability gains will come from schema governance, subprocess protocol strictness, and distributed-safe control semantics, while preserving the current strengths of low-friction deployment and high observability.
+
+## 4) Data Flow (Step by Step, End to End)
+
+### 4.1 Traffic Analytics Flow: Input to Dashboard
+
+The flow begins at network ingress into proxy listen socket in `proxy/main.c:main()`. Accepted client sockets are enqueued and consumed by workers. A worker receives request bytes and determines request type. For CONNECT, it extracts destination host/port, checks policy via DB query, and either denies with 403 or establishes remote connection and relays tunnel bytes. For non-CONNECT, it parses request via parser utilities, checks policy, forwards if allowed, and may apply interception heuristics based on response headers.
+
+Regardless of allow/deny outcome, the proxy writes event data to `traffic_logs` through `log_to_db(...)`. This is the first key transformation: raw socket interaction becomes structured telemetry record. The table row includes dimensions needed by later layers: domain, method, status code, request size, response size, blocked state, client IP, and timestamp.
+
+In API process, background task `poll_database_for_updates()` in `api/websockets_manager.py` periodically queries for records whose ID is greater than `last_seen_id`. New rows are transformed into JSON payload shape with explicit keys and timestamp ISO formatting. That is second major transformation: DB row model becomes websocket event message. The same loop computes aggregated counts for total, blocked, and allowed and emits a stats update payload.
+
+Frontend dashboard component `frontend/src/components/Dashboard.jsx` opens websocket and handles incoming event types. On `new_log`, it prepends event to local logs state and truncates list to bounded size. On `update_stats`, it updates counter cards and triggers chart refresh from `/api/traffic/chart`. The chart endpoint in `api/routers/traffic.py` performs another transformation: row-level events over last 24 hours are bucketed into hourly allowed/blocked counts. Frontend then renders these in Recharts area chart.
+
+Output is therefore not one thing. There are multiple outputs at different abstraction levels: immediate proxy response to client, persistent event in DB, live event in websocket stream, aggregated chart data via HTTP endpoint, and visualized metrics in dashboard UI.
+
+### 4.2 Threat Intelligence Flow: Source Feed to Enforcement
+
+The flow starts with operator action in `frontend/src/components/Threats.jsx`, which posts to `/api/threats/refresh`. Route handler in `api/routers/threats.py` schedules background task `bg_sync_threats`. That task calls `threat_updater.update_threats()` in `api/threat_updater.py`.
+
+Updater fetches source text files from configured URLs. It parses lines, filters comments and non-domain entries, maps to source/category metadata, and builds insertion tuple list. Then it writes tuples into `threats` table using `INSERT OR IGNORE` style behavior. It also records sync metrics in `threat_intel_stats`. This is transformation from unstructured feed text to normalized policy records and operational metadata records.
+
+Once written, these records become immediately available to proxy policy checks because proxy reads same DB file mounted through shared volume path. No proxy restart is required. The enforcement decision function in `proxy/main.c` queries threats table for domain match and active flag conditions. Thus policy source updates propagate into runtime request behavior through shared persistence boundary.
+
+Threat UI continues polling `/api/threats/status` and `/api/threats/stats` to display sync progress and resulting domain totals/source breakdown. That closes operator feedback loop and allows verification that update action had measurable outcome.
+
+### 4.3 Vault Personal Flow: File Upload to Decrypt
+
+In personal mode UI (`frontend/src/components/Vault.jsx`), user selects file and enters password via modal. Frontend submits multipart form to `/api/vault/upload` route in `api/routers/vault.py`. API receives uploaded file stream, writes temporary cleartext file under `VAULT_DIR`, then invokes native binary `encryptor` with mode `encrypt` and user password.
+
+C++ binary in `api/encryptor/main.cpp` derives encryption key using PBKDF2 with random salt, generates random IV, encrypts file data using AES-256-GCM, and writes encrypted output with appended authentication tag. Binary emits JSON metadata to stdout containing salt/hash/status fields. API parses this output, stores vault metadata row in DB via `models.VaultFile`, removes temporary cleartext file, and returns success payload with file identifier.
+
+When user requests decrypt, frontend posts `file_id` and password to `/api/vault/decrypt`. API locates metadata row, invokes binary in decrypt mode, and if successful returns `FileResponse` with decrypted output file. Frontend then converts response blob into downloadable browser link.
+
+Transformations in this flow include binary-to-structured API metadata, plaintext-to-ciphertext file state transition, and API response-to-browser download action.
+
+### 4.4 Vault Share Flow: Share Generation to One-Time Retrieval
+
+In share mode UI, frontend posts file and expiry hours to `/api/vault/share/generate`. API encrypts uploaded file using server master password and then calls binary `sign_token` mode with file_id, expiry, and secret. Binary returns token string. API stores vault metadata with token and expiry timestamp and returns share URL.
+
+Later, consumer accesses `/api/vault/share/download/{token}`. API verifies token by invoking binary `verify_token`. If valid and not expired, API queries vault record by `file_id`, checks one-time state, marks as retrieved, decrypts with master password, and returns file response.
+
+This flow blends stateless cryptographic validation with stateful one-time enforcement. Stateless token proves integrity and expiry; stateful DB flag enforces single retrieval semantics across requests.
+
+## 5) Trade-offs (Scalability vs Simplicity, Performance vs Development Speed)
+
+NetShield’s current architecture intentionally prefers implementation clarity and local reproducibility over maximum distributed scalability. SQLite shared file design in `api/database.py` and `proxy/main.c` is a textbook example. It removes operational burden of external DB deployment and allows direct cross-language interoperability. This accelerates development and onboarding. The tradeoff is write concurrency limitations and stronger coupling to shared-schema correctness.
+
+Polling design in `api/websockets_manager.py` is another simplicity-first choice. It avoids introducing Kafka, Redis pubsub, or DB trigger-notification complexity. This is excellent for a focused product and educational setting. The tradeoff is periodic query overhead and less precise event immediacy under very high throughput. A future event-bus architecture can improve scalability but would increase infrastructure complexity and operational surface area.
+
+Subprocess bridge from Python routes to C++ binary in `api/routers/vault.py` and `api/encryptor/main.cpp` favors modular clarity and language separation. It allows crypto module to remain standalone and testable at command-line level. The tradeoff is process spawn cost and stricter need for robust output contract parsing. A direct binding could improve throughput but would reduce build simplicity and raise packaging complexity.
+
+Proxy design with worker thread pool in `proxy/main.c` is performance-aware but not maximum-performance architecture. It is easier to understand than complex asynchronous event engines, which improves development speed and maintainability for the current team profile. The tradeoff is that extreme scale workloads may need different concurrency primitives or event-loop models.
+
+Frontend local-state architecture in `frontend/src/components/*` accelerates feature iteration and keeps files approachable. The tradeoff is duplicated async patterns and eventual complexity in cross-component state synchronization if product scope grows. Adopting shared data hooks or state library later would improve scalability of UI complexity at cost of upfront abstraction investment.
+
+Threat ingestion route-triggered model in `api/routers/threats.py` gives explicit operator control and avoids scheduler dependencies. The tradeoff is freshness relies on manual actions unless background scheduling is added. For controlled lab contexts, this is acceptable. For production continuous defense, scheduled and monitored updates are preferable.
+
+Schema evolution strategy currently reflects transition from raw SQL-first toward ORM-plus-SQL mixed mode. This accelerates development by allowing incremental migration without big-bang rewrite. The tradeoff is drift risk and higher cognitive overhead. The long-term resolution is formal migrations and strict contract validation.
+
+Security hardening tradeoff is also visible. The code optimizes for demonstrable workflow completeness first, then expects iterative hardening. For example, permissive CORS in `api/main.py` and shell command construction in proxy interception path simplify early integration and testing. The tradeoff is increased risk profile until hardened. In educational and prototype phases this may be acceptable, but production transition requires deliberate remediation roadmap.
+
+Overall, the architecture repeatedly chooses a “teach + build quickly + integrate deeply” strategy over “optimize every axis immediately.” That strategy is valid if the team acknowledges and actively manages the upgrade path.
+
+## 6) Exact Problem NetShield Solves, Domain Context, and Real-World Scenarios
+
+NetShield solves a very specific integration problem that appears repeatedly in practical network defense environments. The exact problem is not simply blocking domains, and it is not simply showing traffic charts, and it is not simply encrypting files. The exact problem is how to build one cohesive system where network requests can be examined at ingress, policy decisions can be applied immediately, all outcomes can be persisted for evidence and analysis, and sensitive payloads can be handled through controlled cryptographic workflows without jumping across multiple disconnected tools. This definition is important because many teams believe they solved this class of problem when they only solved one slice of it.
+
+The project belongs primarily to the domain of network security engineering and gateway policy enforcement, with substantial overlap into proxy filtering, SOC telemetry pipelines, threat intelligence operations, and secure artifact handling. You can trace this domain blend directly in the repository structure and runtime composition. The gateway enforcement domain is embodied in `proxy/main.c`, which handles socket ingress and request-level decisions. The telemetry and control domain is embodied in `api/routers/traffic.py`, `api/websockets_manager.py`, and `frontend/src/components/Dashboard.jsx`. The threat intelligence domain is embodied in `api/threat_updater.py` and `api/routers/threats.py`. The secure artifact and cryptography domain is embodied in `api/routers/vault.py` and `api/encryptor/main.cpp`. The runtime coupling of these domains is declared in `docker-compose.yml`, which mounts shared persistence and vault storage across services.
+
+A realistic malicious traffic scenario starts with a client request passing through the proxy. In `proxy/main.c`, the worker parses host data and calls `is_domain_blocked(...)` against the shared `threats` table. If a known malicious or policy-blocked domain appears, the proxy responds with a denial and writes a structured event into `traffic_logs` through `log_to_db(...)`. The API telemetry path in `api/websockets_manager.py` then detects this new row and broadcasts it to connected dashboards, while aggregate endpoints in `api/routers/traffic.py` make the event visible in counters and trend views. The operator can now see not only that a block happened, but where and when it happened, and how it affects overall traffic posture.
+
+A realistic filtering and governance scenario starts with policy updates. The operator triggers refresh in `frontend/src/components/Threats.jsx`, which calls `/api/threats/refresh` handled in `api/routers/threats.py`. The updater in `api/threat_updater.py` streams public source feeds, parses domains, and inserts new policy entries. Because proxy and API share the same SQLite file via the `netshield-data` volume configured in `docker-compose.yml`, new block entries become enforceable quickly without requiring complicated distributed synchronization logic.
+
+A realistic control-system scenario around potentially dangerous payloads starts when binary or attachment traffic is observed by proxy heuristics in `proxy/main.c`. If interception criteria match, the system routes content into vault workflows, where API endpoints in `api/routers/vault.py` orchestrate encryption and metadata while native crypto in `api/encryptor/main.cpp` performs AES-GCM encryption and token signing primitives. This means the system does not only detect risky transport behavior; it transitions suspicious artifacts into controlled storage with retrieval policy semantics.
+
+The reason this problem is hard is that each subproblem has different engineering constraints and those constraints conflict. Low-level request handling favors systems code and strict resource control, which you see in `proxy/main.c`. Service orchestration and rapid policy iteration favor framework-driven backend code, which you see in `api/main.py` and routers. Real-time operator interaction favors frontend state and incremental rendering, which you see in `frontend/src/components/Dashboard.jsx`. Cryptographic correctness favors explicit native primitives, which you see in `api/encryptor/main.cpp`. Building these separately is easy. Building them as one reliable end-to-end control loop is hard because every boundary adds contract risk.
+
+Another reason this problem is hard is that security systems are punished more for silent failures than for obvious crashes. If the UI looks healthy but policy table schema drift causes lookup mismatch, the system may “run” while failing its core mission. That risk is visible when comparing `schema.sql`, `api/models.py`, direct SQL usage in `api/routers/threats.py`, and lookup assumptions in `proxy/main.c`. The challenge is not only coding features but maintaining cross-language contract integrity under iteration.
+
+It is valid to ask why not use existing tools. Existing tools absolutely cover individual slices, but fail to provide an integrated, inspectable, end-to-end control loop without immense complexity. 
+
+- **Nginx / HAProxy proxying:** Great for reverse proxying, but lack native, inline threat feed capabilities and application-specific telemetry out of the box. You'd need complex Lua scripts or external auth subrequests.
+- **Pi-hole / AdGuard (DNS filtering):** Excellent for network-wide blocking, but operates strictly at the DNS level. They provide no HTTP-level visibility, cannot distinguish between API paths, and cannot intercept/vault specific malicious payloads.
+- **SIEM Systems (Splunk, ELK):** Excellent for dashboarding and post-facto analysis, but they are read-only. They analyze what already happened but cannot act as inline enforcement proxies.
+- **Standalone Vaults (HashiCorp, Bitwarden):** Strong for storing generic secrets, but lack automated traffic interception and integrated file-quarantine lifecycles out of the box.
+
+NetShield fills the gap by combining inline enforcement with deep observability and immediate payload quarantining, avoiding the operational friction of stitching these four disparate enterprise tools together.
+
+Another practical reason not to rely solely on existing tools in this context is customization speed for integrated workflows. For example, in this codebase it is possible to change how blocked events are represented in DB, how live dashboard metrics are computed, and how intercepted payloads are vaulted, all within one repository and one deployment topology. Doing the same across three external products usually means custom connectors, proprietary APIs, and operational coupling that is harder to reason about than direct code.
+
+The specific gap NetShield fills can therefore be stated precisely. It fills the gap between isolated security controls and an integrated, inspectable, end-to-end control loop that combines gateway filtering, live observability, and cryptographically controlled artifact handling in a single deployment model. It also fills a pedagogical gap by exposing each layer in source form rather than hiding critical behavior behind opaque product boundaries.
+
+## 7) Part 2: Initial Idea to Final System Reconstruction
+
+The most plausible naive idea behind this system is that blocking traffic is enough. In that naive phase, a developer might focus on writing a proxy that can deny known hosts and consider the job done. The immediate assumption behind that idea is that enforcement alone equals security success. That assumption turns out to be wrong in operations. Without visibility and evidence, teams cannot distinguish policy effectiveness from random network noise, and they cannot justify policy changes with confidence.
+
+In this repository, the shift beyond naive proxy-only thinking is visible in the persistence and telemetry pipeline. The proxy does not only decide; it logs each decision via `log_to_db(...)` in `proxy/main.c`. The API does not only expose static endpoints; it runs a live polling-and-broadcast loop in `api/websockets_manager.py`. The frontend does not only poll occasionally; it opens websocket sessions in `frontend/src/components/Dashboard.jsx` and merges stream updates into current state. This sequence indicates a matured assumption: enforcement is necessary but insufficient unless the outcome is observable.
+
+A second naive assumption is that blocklists can be static. In early prototypes, teams hardcode malicious domains or import one-time files manually. That model fails quickly because threat landscapes change daily and static lists decay. The matured design in this codebase introduces explicit feed ingestion in `api/threat_updater.py` and operational controls in `api/routers/threats.py` plus `frontend/src/components/Threats.jsx`. The assumption changes from “policy is config” to “policy is a lifecycle.”
+
+A third naive assumption is that file security can be deferred. Teams often postpone secure artifact handling and leave intercepted or uploaded files in unstructured storage. The matured design here introduces vault workflows in `api/routers/vault.py` with native cryptographic processing in `api/encryptor/main.cpp`. The assumption changes from “file handling is an implementation detail” to “artifact lifecycle is a first-class security concern.”
+
+A fourth naive assumption is that one language should do everything for simplicity. The codebase shows a different evolution path. Traffic-plane tasks remain in C for explicit socket control in `proxy/main.c`. Service and policy orchestration are in Python (`api/routers/*.py`, `api/main.py`). Operator UX remains in React (`frontend/src/components/*`). Cryptographic primitives live in C++ (`api/encryptor/main.cpp`). This indicates matured internal reasoning: architectural simplicity does not always mean language unification. In this project, simplicity is framed as clear responsibility boundaries with explicit contracts.
+
+The idea evolved further as operational constraints appeared. Authentication and basic rate limiting were introduced in API control plane (`api/main.py`, `api/routers/auth.py`, `api/auth_utils.py`). Anomaly analysis was added as an emerging intelligence layer (`api/anomaly_engine.py`, `api/routers/anomaly.py`, consumed in `frontend/src/components/Dashboard.jsx`). Cleanup routines for vault lifecycle were introduced in startup background tasks in `api/main.py`. These additions suggest the system is moving from prototype utility into controlled operations platform.
+
+The assumptions that were wrong and got corrected can be summarized in narrative terms. The first wrong assumption was that blocking alone delivers value; corrected by telemetry and live visualization. The second wrong assumption was that policy can be static; corrected by refreshable threat ingestion pipelines. The third wrong assumption was that artifact handling can be ad hoc; corrected by encrypted vault lifecycle. The fourth wrong assumption was that single-stack implementation is always best; corrected by domain-specific language allocation and explicit cross-boundary orchestration.
+
+The final system, as currently implemented, is therefore a converged design where each layer exists because earlier assumptions failed under practical conditions. This historical reconstruction is visible in the coexistence of legacy directories (`Proxy server/`, `encrypty/`) and current runtime topology (`proxy/`, `api/`, `frontend/` wired through `docker-compose.yml`).
+
+## 8) Part 3: Core Mental Model (Simple Terms, Full Traceability)
+
+The simplest correct mental model is this. A request enters the proxy. The proxy decides whether the request should pass or be blocked based on current policy data. The proxy records what happened. The API turns recorded events into queryable and streamable telemetry. The frontend renders telemetry and allows operators to update policy and manage secure file workflows. The vault subsystem encrypts and controls sensitive artifacts through explicit retrieval semantics.
+
+From start to end for traffic, the flow begins in `proxy/main.c:main()` where socket accepts feed a worker queue. A worker in `proxy/main.c:worker_thread(...)` reads request bytes and branches on request type. For CONNECT requests, it extracts host and checks policy via `is_domain_blocked(...)`. For non-CONNECT, it parses via `proxy/proxy_parse.c` helpers and checks policy on parsed host. If blocked, it returns denial and logs blocked event. If allowed, it forwards upstream, optionally inspects response for intercept conditions, then logs outcome. This is the core request pipeline abstraction: ingress, classify, decide, act, record.
+
+The next abstraction is event materialization. The record written by proxy into `traffic_logs` is the canonical event artifact. The API in `api/websockets_manager.py` polls for new canonical events and emits websocket event messages. The API in `api/routers/traffic.py` also serves query-based aggregate views. This means one canonical event stream supports both real-time and historical abstractions.
+
+The operator mental model in frontend follows this. `frontend/src/components/Dashboard.jsx` gets a baseline state via REST then keeps state alive via websocket deltas. `frontend/src/components/Threats.jsx` manipulates policy lifecycle through refresh/check/add endpoints. `frontend/src/components/Vault.jsx` manipulates asset lifecycle through upload/share/decrypt endpoints. `frontend/src/App.jsx` gates these operations behind authentication token state.
+
+Policy abstraction in this system is a domain table plus lifecycle controls. The table is `threats` (schema in `schema.sql`, ORM mapping in `api/models.py`). Lifecycle controls are feed update and manual edits in `api/threat_updater.py` and `api/routers/threats.py`. Enforcement consumption is local lookup in `proxy/main.c`. This three-part structure is the core filter pipeline abstraction: source, state, enforce.
+
+Vault abstraction in this system is orchestration plus primitive engine. Orchestration lives in `api/routers/vault.py`. Primitive engine lives in `api/encryptor/main.cpp`. Metadata and state gating live in `api/models.py` and DB tables. Frontend workflows in `frontend/src/components/Vault.jsx` drive user interactions. This is the core secure artifact pipeline abstraction: ingest, encrypt, store metadata, authorize retrieval, decrypt on demand, and retire based on policy.
+
+The pipeline abstraction for anomaly signals is emerging but clear. Traffic events are generated by proxy and persisted in DB. Anomaly engine logic (`api/anomaly_engine.py`) derives higher-order signals from event patterns. API route (`api/routers/anomaly.py`) exposes those signals. Dashboard (`frontend/src/components/Dashboard.jsx`) renders anomaly alerts. This creates a second-order intelligence stream built on top of first-order traffic events.
+
+The final “simple” mental model, expressed in one sentence with file traceability, is this: `proxy/main.c` produces policy-decided network events into shared SQLite defined by `schema.sql`, `api/main.py` plus routers and websocket manager transform those events into operational control surfaces, and `frontend/src/components/*` allows authenticated operators to observe, adjust, and secure the system state end-to-end.
 
 ---
 
-## How to Use This Manual
+# PART 2: SYSTEM ARCHITECTURE (VERY DEEP)
 
-This document is written as a teaching book for someone who starts from zero.
-It focuses on:
+## Component Map (Top-Level)
 
-- **What problem each part solves**
-- **Why each tool/language was selected**
-- **How each module works**
-- **Where exactly in code to verify behavior**
-
-Every major topic includes direct file references in backticks (for example, `api/main.py`) so you can jump from concept to implementation quickly.
-
----
-
-## Table of Contents
-
-1. Learning Goals and Mental Model  
-2. The Problem NetShield Solves  
-3. Big Picture Design and Runtime Topology  
-4. Why This Tech Stack Was Chosen  
-5. Repository Tour (Folder by Folder)  
-6. System Startup Sequence  
-7. Data Model and Database Strategy  
-8. Proxy Engine Deep Dive (`proxy/`)  
-9. Backend API Deep Dive (`api/`)  
-10. Frontend Deep Dive (`frontend/`)  
-11. Vault Cryptography Engine Deep Dive (`api/encryptor/`)  
-12. Threat Intelligence Pipeline Deep Dive  
-13. End-to-End Flows (Step-by-Step Lifecycles)  
-14. Design Tradeoffs and Engineering Decisions  
-15. Known Gaps, Risks, and Improvement Roadmap  
-16. Code Reference Atlas (File-by-File)  
-17. Practical Onboarding Checklist  
-18. Glossary of Terms  
+- **Proxy Layer**
+  - Files: `proxy/main.c`, `proxy/vault_helper.c`, `proxy/vault_helper.h`, `proxy/Dockerfile`, `proxy/Makefile`
+- **Request Parsing Layer**
+  - Files: `proxy/proxy_parse.c`, `proxy/proxy_parse.h`, parser call sites in `proxy/main.c`
+- **Rule Engine / Filtering Layer**
+  - Files: `proxy/main.c` (`is_domain_blocked`, request branches), `api/threat_updater.py`, `api/routers/threats.py`, `schema.sql`, `api/models.py`
+- **Logging / Storage Layer**
+  - Files: `proxy/main.c` (`log_to_db`), `schema.sql`, `api/database.py`, `api/models.py`, `api/routers/traffic.py`, `api/websockets_manager.py`
+- **Config / Control Layer**
+  - Files: `docker-compose.yml`, `.env`, `api/main.py`, `api/routers/auth.py`, `api/auth_utils.py`, `frontend/src/App.jsx`, `frontend/src/utils/api.js`
 
 ---
 
-## 1) Learning Goals and Mental Model
+## 2.1 Proxy Layer
 
-Before reading code, build this model:
+### Responsibility
 
-- NetShield is a **multi-component security platform**.
-- The **C proxy** is where traffic enters and gets allowed/blocked.
-- The **Python API** is a bridge for analytics, vault operations, and threat intel management.
-- The **React frontend** is a control plane and observability UI.
-- A shared **SQLite database** is the system spine connecting proxy decisions with dashboard visibility.
+- Accept network traffic from clients at gateway port.
+- Build request execution pipeline (receive, classify, enforce, forward/deny, log).
+- Execute transport-level behavior for HTTP and HTTPS tunnel requests.
+- Trigger interception-to-vault flow when content heuristics match.
 
-Core mindset:
+### Internal Working
 
-1. Traffic happens in proxy.
-2. Proxy writes decisions to database.
-3. API reads and serves this data.
-4. Frontend visualizes in near real-time.
-5. Vault subsystem encrypts/decrypts files through a native C++ crypto engine.
+- **Ingress and concurrency**
+  - `proxy/main.c:main()` creates listening socket, binds `PROXY_PORT`, and accepts clients.
+  - Accepted sockets are pushed into bounded queue via `enqueue(...)`.
+  - Worker threads (`NUM_THREADS`) pull sockets with `dequeue(...)`.
+  - `worker_sem` limits active concurrent worker processing for overload control.
+- **Per-request execution**
+  - Worker reads request bytes (`recv`).
+  - Branches into CONNECT or non-CONNECT flow.
+  - Applies block decision (`is_domain_blocked(...)`).
+  - Sends response or forwards to upstream host.
+  - Logs to DB (`log_to_db(...)`).
+- **Interception integration**
+  - For non-CONNECT responses, inspects headers for download/binary signals.
+  - Invokes vault interception helper (`intercept_and_vault` via `vault_helper.c`).
+  - Returns interception confirmation HTML response if interception path activated.
 
-Reference files:
+### Data Structures Used
 
-- `proxy/main.c`
-- `api/main.py`
-- `api/websockets_manager.py`
-- `frontend/src/components/Dashboard.jsx`
-- `api/routers/vault.py`
-- `api/encryptor/main.cpp`
+- **Queue state**
+  - `int client_queue[MAX_CONNECTIONS]`
+  - `queue_head`, `queue_tail`, `queue_count`
+- **Sync primitives**
+  - `pthread_mutex_t queue_mutex`, `pthread_cond_t queue_cond`
+  - `pthread_mutex_t log_mutex`
+  - `sem_t worker_sem`
+- **Network buffers**
+  - `char buffer[MAX_BYTES]`, `resp_buffer[MAX_BYTES]`
+- **Decision flags**
+  - `int is_blocked`, `int should_intercept`
 
----
+### Why Designed This Way
 
-## 2) The Problem NetShield Solves
+- Bounded queue + worker pool prevents unbounded thread creation under burst traffic.
+- Local DB lookup avoids per-request API network dependency and keeps decisions low-latency.
+- CONNECT tunnel handling with `select` preserves HTTPS compatibility without TLS termination complexity.
+- Interception kept in proxy because proxy is the only component that sees raw transit response headers/body in real time.
 
-### 2.1 Primary Problems
+### Alternatives Rejected
 
-NetShield targets three connected problems:
-
-1. **Traffic enforcement problem**  
-   Organizations or individuals need to block malicious/tracking domains at gateway level.
-
-2. **Visibility problem**  
-   Blocking without observability is hard to trust. Operators need live analytics (counts, logs, trends).
-
-3. **Secure handling problem**  
-   Potentially risky files/payloads should be encrypted, isolated, and shared safely.
-
-### 2.2 Why Build This System Instead of Separate Tools?
-
-You could run a standalone proxy + standalone dashboard + standalone file vault, but that causes:
-
-- split context
-- harder debugging
-- weak interoperability
-- duplicated storage
-
-NetShield integrates these concerns in one architecture:
-
-- proxy action produces analytics immediately
-- threat updates affect blocking behavior directly
-- intercepted payloads can be routed into vault flows
-
-### 2.3 Target Users
-
-- Security lab students
-- SOC prototypes / blue team experimentation
-- Developers learning full-stack + systems + crypto integration
-- Recruiter-demo context where one project shows networking, backend, frontend, and cryptography
+- **Alternative:** Thread per connection.
+  - **Rejected because:** memory/scheduling instability under high concurrent load.
+- **Alternative:** Async/event-loop rewrite in C for all flows.
+  - **Rejected because:** significantly higher complexity for current scope and maintainability profile.
+- **Alternative:** Proxy asks API for every policy decision.
+  - **Rejected because:** introduces additional network hop and API availability dependency in critical path.
+- **Alternative:** No interception logic in proxy.
+  - **Rejected because:** would lose automatic secure isolation flow for suspicious/download payloads.
 
 ---
 
-## 3) Big Picture Design and Runtime Topology
+## 2.2 Request Parsing Layer
 
-### 3.1 Runtime Components
+### Responsibility
 
-Defined by `docker-compose.yml`:
+- Convert raw HTTP request bytes into structured request object fields.
+- Allow safe header manipulation before forwarding upstream.
+- Rebuild forwardable HTTP request text from parsed representation.
 
-- `proxy` service built from `proxy/`
-- `api` service built from `api/`
-- `frontend` service built from `frontend/`
+### Internal Working
 
-Shared volumes:
+- Parsing functions are defined in `proxy/proxy_parse.c` with interfaces in `proxy/proxy_parse.h`.
+- In `proxy/main.c`, non-CONNECT traffic creates a `ParsedRequest` and calls `ParsedRequest_parse(...)`.
+- Headers are normalized and set (`Connection: close`, `Host` if missing).
+- Request is reconstructed using `ParsedRequest_unparse(...)` before upstream send.
 
-- `netshield-data` (contains SQLite DB at `/data/netshield.db`)
-- `vault-data` (encrypted and temporary vault files at `/vault`)
+### Data Structures Used
 
-### 3.2 Layered Architecture
+- `struct ParsedRequest`
+  - Fields include method, protocol, host, port, path, version, header list.
+- `struct ParsedHeader`
+  - key/value pairs for HTTP headers.
+- Dynamic header storage in parser internals with reallocation behavior.
 
-Layer 1 (Traffic Plane):
-- `proxy/main.c`
+### Why Designed This Way
 
-Layer 2 (Data + Control Plane):
-- SQLite DB (`/data/netshield.db`)
-- FastAPI endpoints (`api/routers/*.py`)
-- Background websocket poller (`api/websockets_manager.py`)
+- Parsing into a structure allows policy and forwarding logic to operate on known fields (host/path/method) instead of brittle string slicing.
+- Header rewrite capability is needed to enforce connection behavior and avoid hanging keep-alive semantics in proxy path.
+- Structured unparse simplifies forward compatibility compared to ad-hoc request string creation.
 
-Layer 3 (Presentation Plane):
-- React UI (`frontend/src/components/*`)
+### Alternatives Rejected
 
-Layer 4 (Native Crypto Subsystem):
-- C++ encryptor binary (`api/encryptor/main.cpp`)
-
-### 3.3 Why This Layering Works
-
-- The traffic path remains low-level and performant in C.
-- Business and integration logic stays quick to iterate in Python.
-- UX and data visualization stay independent in React.
-- Heavy cryptographic operations stay in compiled C++/OpenSSL.
-
-This gives practical division of concerns:
-
-- performance-sensitive code in C/C++
-- API orchestration in Python
-- interaction and telemetry rendering in frontend JS
+- **Alternative:** Raw passthrough of incoming bytes.
+  - **Rejected because:** poor control over host extraction and header adjustments.
+- **Alternative:** Full third-party HTTP parser library integration.
+  - **Rejected because:** added dependency complexity and reduced educational transparency.
+- **Alternative:** Minimal custom regex parsing.
+  - **Rejected because:** fragile against header/order variations and malformed request handling.
 
 ---
 
-## 4) Why This Tech Stack Was Chosen
+## 2.3 Rule Engine / Filtering Layer
 
-### 4.1 C for Proxy (`proxy/main.c`)
+### Responsibility
 
-**Why**:
+- Determine whether a target domain should be blocked or allowed.
+- Maintain and update blocklist intelligence from external feeds and operator actions.
+- Provide deterministic enforcement outcome at request time.
 
-- Direct control over sockets and byte streams.
-- Predictable low-level behavior for HTTP/CONNECT handling.
-- Easy use of `pthread`, `select`, and system calls.
+### Internal Working
 
-**Problem solved**:
+- **Runtime check path**
+  - `proxy/main.c:is_domain_blocked(...)` queries `threats` table with prepared statement.
+  - Normalizes leading `www.` variant to improve lookup hit quality.
+- **Policy population path**
+  - `api/threat_updater.py` pulls and parses feeds, commits batches into `threats`.
+  - `api/routers/threats.py` supports manual additions (`/add`) and refresh orchestration (`/refresh`).
+- **Control and observability**
+  - Threat stats/status/recent routes in `api/routers/threats.py` expose policy pipeline state.
+  - UI in `frontend/src/components/Threats.jsx` triggers updates and checks domains.
 
-- Build a network gateway that can inspect and route requests with minimal abstraction overhead.
+### Data Structures Used
 
-### 4.2 Python + FastAPI for API (`api/`)
+- DB table `threats` (`schema.sql`, `api/models.py:Threat`).
+- Feed definitions dict in `api/threat_updater.py:FEEDS`.
+- In-memory sync state dict in `api/routers/threats.py:sync_state`.
+- Batch insert lists in `api/threat_updater.py`.
 
-**Why**:
+### Why Designed This Way
 
-- Fast development loop.
-- Native support for REST and WebSocket endpoints.
-- Clean dependency injection for DB sessions.
+- Rule decisions must be local and cheap in proxy path; database-backed lookup is predictable.
+- Feed ingestion is separated to API to keep network IO and parsing complexity out of proxy.
+- Manual rule injection route supports urgent operator actions without waiting for external feed updates.
 
-**Problem solved**:
+### Alternatives Rejected
 
-- Expose analytics, threat controls, and vault operations quickly without reimplementing HTTP stack in C.
-
-### 4.3 SQLite as Shared Persistence (`schema.sql`, `api/database.py`)
-
-**Why**:
-
-- Zero external DB server.
-- Easy to mount as a single file in containers.
-- Supported in both C (`sqlite3`) and Python (SQLAlchemy + sqlite3 module).
-
-**Problem solved**:
-
-- Proxy and API can read/write same state without complex infra.
-
-### 4.4 React + Vite for Frontend (`frontend/`)
-
-**Why**:
-
-- Component model for multi-page dashboard tabs.
-- Vite gives fast dev reload and simple API proxy configuration.
-- Ecosystem tools (Recharts, Framer Motion, Lucide icons).
-
-**Problem solved**:
-
-- Build an operator-facing UI that updates quickly and remains maintainable.
-
-### 4.5 OpenSSL C++ for Crypto (`api/encryptor/main.cpp`)
-
-**Why**:
-
-- Strong audited primitives (AES-GCM, PBKDF2, HMAC).
-- Native binary allows deterministic behavior from API subprocess calls.
-
-**Problem solved**:
-
-- Secure file encryption/decryption with authenticated encryption and token signing.
+- **Alternative:** Hardcoded static blocklist file loaded by proxy only.
+  - **Rejected because:** stale policy and poor operational update workflow.
+- **Alternative:** External threat intel microservice queried at request time.
+  - **Rejected because:** latency and availability coupling in enforcement path.
+- **Alternative:** In-memory rules only (no persistence).
+  - **Rejected because:** no durability, no cross-service visibility, and restart loss.
 
 ---
 
-## 5) Repository Tour (Folder by Folder)
+## 2.4 Logging / Storage Layer
 
-### Root
+### Responsibility
 
-- `docker-compose.yml`  
-  Service orchestration and volume mapping.
-- `.env`  
-  Environment defaults for ports and paths.
-- `schema.sql`  
-  Base DB schema loaded by API init when DB file does not exist.
-- `Makefile`  
-  Convenience commands for container lifecycle.
+- Persist traffic decisions and policy state in shared durable form.
+- Serve analytics endpoints and stream updates to UI.
+- Act as cross-language contract surface between C proxy and Python API.
 
-### `proxy/` (primary runtime proxy)
+### Internal Working
 
-- `main.c`  
-  Main server logic, threat checks, DB logs, interception.
-- `proxy_parse.c`, `proxy_parse.h`  
-  HTTP request parsing utilities.
-- `Makefile`, `Dockerfile`  
-  Build and runtime setup.
+- Proxy writes each processed request outcome through `proxy/main.c:log_to_db(...)`.
+- SQLite schema declared in `schema.sql`; ORM view in `api/models.py`.
+- API connects via `api/database.py` session factory and exposes analytics in `api/routers/traffic.py`.
+- Background websocket publisher `api/websockets_manager.py` polls `traffic_logs` for new IDs and broadcasts.
 
-### `api/`
+### Data Structures Used
 
-- `main.py`  
-  App creation and startup lifecycle.
-- `database.py`, `models.py`, `schemas.py`  
-  Data access and model contracts.
-- `routers/traffic.py`  
-  Logs, stats, chart, websocket endpoint.
-- `routers/threats.py`  
-  Threat sync, check, add custom domain, status/stat endpoints.
-- `routers/vault.py`  
-  File upload/share/decrypt workflows.
-- `websockets_manager.py`  
-  Background DB polling + broadcasting.
-- `threat_updater.py`  
-  External threat list ingestion.
-- `encryptor/main.cpp`  
-  Native encryption/token engine.
+- `traffic_logs` table (event records).
+- `threats` table (policy records).
+- `system_stats` table (runtime telemetry key-values).
+- `threat_intel_stats` table (feed update metrics).
+- ORM models:
+  - `TrafficLog`, `Threat`, `SystemStat`, `ThreatIntelligenceStat`, `VaultFile`, `User`.
 
-### `frontend/`
+### Why Designed This Way
 
-- `src/App.jsx`  
-  Tab switch root component.
-- `src/components/Dashboard.jsx`  
-  Live traffic panel.
-- `src/components/Threats.jsx`  
-  Threat intelligence management.
-- `src/components/Vault.jsx`  
-  Vault UX (upload/share/decrypt).
-- `src/components/Sidebar.jsx`  
-  Navigation.
-- `src/index.css`  
-  Global styling and panel style system.
+- Shared SQLite file minimizes deployment complexity and supports direct C + Python interoperability.
+- Append-style traffic log table supports both historical query and near-real-time stream generation.
+- Background polling design avoids dependency on external brokers while still enabling live UI behavior.
 
-### Additional Included Projects
+### Alternatives Rejected
 
-- `Proxy server/`  
-  Alternate older proxy implementation with LRU caching behavior.
-- `encrypty/`  
-  Separate experimental encryption project using shared memory + fork + semaphores.
-
-These are useful for learning but are not the primary production path in `docker-compose.yml`.
+- **Alternative:** Proxy logs to file and API tails file.
+  - **Rejected because:** brittle parsing, rotation complexity, and weaker queryability.
+- **Alternative:** Event queue/broker first architecture.
+  - **Rejected because:** infrastructure overhead for current scale and development phase.
+- **Alternative:** Dedicated external DB from day one.
+  - **Rejected because:** heavier operational setup for local-first workflow.
 
 ---
 
-## 6) System Startup Sequence
+## 2.5 Config / Control Layer
 
-### 6.1 Container Boot
+### Responsibility
 
-File: `docker-compose.yml`
+- Define runtime topology, ports, shared storage, and secrets.
+- Enforce access boundaries for control endpoints.
+- Provide operational controls for sync, authentication, and session behavior.
 
-1. Build `proxy` image from `proxy/`.
-2. Build `api` image from `api/`.
-3. Build `frontend` image from `frontend/`.
-4. Mount shared volumes.
-5. Expose ports:
-   - proxy: `${PROXY_PORT:-8888}`
-   - api: `${API_PORT:-8000}`
-   - frontend: `3000`
+### Internal Working
 
-### 6.2 API Boot and DB Init
-
-File: `api/main.py`
-
-Boot path:
-
-1. `init_db()` is called at import time.
-2. If DB file missing, it tries to load `schema.sql` (`/app/schema.sql` or `../schema.sql`).
-3. Calls `models.Base.metadata.create_all(bind=engine)` for ORM-defined tables.
-4. Creates FastAPI app.
-5. Includes routers:
-   - `traffic.router`
-   - `vault.router`
-   - `threats.router`
-6. On startup event, spawns `poll_database_for_updates()` task.
-
-### 6.3 Proxy Boot
-
-File: `proxy/main.c`
-
-Boot path:
-
-1. Reads `PROXY_PORT` env (default 8888).
-2. Reads `DB_PATH` env (default `/data/netshield.db`).
-3. Spawns worker threads (`NUM_THREADS`).
-4. Binds listening socket and enters accept loop.
-5. Accepted sockets are enqueued for worker processing.
-
-### 6.4 Frontend Boot
-
-Files: `frontend/src/main.jsx`, `frontend/src/App.jsx`
-
-1. React root mounts app.
-2. Sidebar controls active tab state.
-3. Components trigger their own fetch/poll/websocket behavior.
-
----
-
-## 7) Data Model and Database Strategy
-
-### 7.1 Core Tables
-
-Schema file: `schema.sql`  
-ORM file: `api/models.py`
-
-Conceptual tables:
-
-- `traffic_logs`: every observed request decision.
-- `threats`: blocked domain intelligence.
-- `vault_files`: encrypted file metadata.
-- `system_stats`: key-value counters.
-- `threat_intel_stats`: sync metrics (declared in ORM, used by threats router/updater).
-
-### 7.2 Why a Shared DB Matters
-
-The DB is the common truth between independent executables:
-
-- C proxy writes events.
-- Python API reads/aggregates events.
-- UI requests API summaries.
-
-Without this, you would need a message broker or custom IPC.
-
-### 7.3 Important Practical Observation
-
-There are schema naming differences between `schema.sql` and ORM/sql usage in Python/C modules.
-For maintainers, this is a key area to normalize first.
-
-Affected files:
-
-- `schema.sql`
-- `api/models.py`
-- `api/threat_updater.py`
-- `api/routers/threats.py`
-- `proxy/main.c`
-
----
-
-## 8) Proxy Engine Deep Dive (`proxy/`)
-
-Primary file: `proxy/main.c`
-
-### 8.1 Core Responsibilities
-
-- Accept client connections.
-- Parse request type (CONNECT vs non-CONNECT).
-- Check domain against active threats.
-- Allow or deny request.
-- Log traffic decision to database.
-- Optionally intercept downloadable response payloads.
-
-### 8.2 Concurrency Model
-
-Mechanisms used:
-
-- fixed-size queue (`client_queue`, `queue_head`, `queue_tail`)
-- synchronization:
-  - `pthread_mutex_t queue_mutex`
-  - `pthread_cond_t queue_cond`
-- worker thread function: `worker_thread()`
-
-Why this model:
-
-- avoids spawning a thread per connection
-- bounds memory and scheduling overhead
-- simple producer/consumer design
-
-### 8.3 Threat Decision Logic
-
-Function: `is_domain_blocked(sqlite3 *db, const char *domain)`
-
-Workflow:
-
-1. Normalize target by stripping `www.` prefix when present.
-2. Execute SQL query against `threats`.
-3. Return blocked flag.
-
-Why this function exists:
-
-- central decision point used by both CONNECT and HTTP request flows.
-
-### 8.4 Request Path Handling
-
-#### CONNECT Path (usually HTTPS tunnels)
-
-Code section: inside `worker_thread()`, when request starts with `"CONNECT"`
-
-Behavior:
-
-- extract host and port
-- evaluate block status
-- if blocked:
-  - return `403 Forbidden`
-  - log blocked event
-- if allowed:
-  - connect remote
-  - call `handle_https()` to relay bytes both directions
-  - log allowed event
-
-#### Non-CONNECT Path (HTTP)
-
-Code uses parser from `proxy_parse.c`.
-
-Behavior:
-
-- parse request
-- ensure host header and connection behavior
-- block decision against `req->host`
-- forward to remote
-- inspect response headers for interception candidates
-
-### 8.5 Download/Payload Interception
-
-Key logic in `proxy/main.c`:
-
-- Detects candidate responses via:
-  - `Content-Disposition: attachment`
-  - selected binary MIME types
-- Forks child process and pipes response body to child stdin.
-- Child executes curl command posting stream to:
-  - `http://api:8000/api/vault/share/generate`
-
-Why this feature exists:
-
-- convert suspicious or downloadable content into secured vault-managed artifacts.
-
-### 8.6 Database Logging in Proxy
-
-Function: `log_to_db(...)`
-
-Writes:
-
-- domain
-- method
-- status code
-- request and response sizes
-- blocked flag
-- client IP
-- timestamp
-
-This powers:
-
-- `GET /api/traffic/logs`
-- `GET /api/traffic/stats`
-- websocket live updates
-
----
-
-## 9) Backend API Deep Dive (`api/`)
-
-### 9.1 Application Core
-
-File: `api/main.py`
-
-Main jobs:
-
-- initialize DB
-- configure CORS
-- register routers
-- start websocket polling task
-
-### 9.2 Database Session and ORM
-
-File: `api/database.py`
-
-- Loads `DB_PATH`.
-- Creates SQLAlchemy engine (`sqlite:///...`).
-- Provides `SessionLocal`.
-- Defines `get_db()` dependency to ensure session closure.
-
-File: `api/models.py`
-
-Defines ORM entities:
-
-- `TrafficLog`
-- `SystemStat`
-- `Threat`
-- `ThreatIntelligenceStat`
-- `VaultFile`
-
-### 9.3 Traffic Router
-
-File: `api/routers/traffic.py`
-
-Endpoints:
-
-- `GET /api/traffic/logs`  
-  Returns recent traffic records.
-- `GET /api/traffic/stats`  
-  Returns total/blocked/allowed counts and system stats map.
-- `GET /api/traffic/chart`  
-  Aggregates last 24 hours into hourly buckets.
-- `WS /api/traffic/live`  
-  WebSocket endpoint used by dashboard.
-
-Why this router exists:
-
-- single API surface for observability data.
-
-### 9.4 Threats Router
-
-File: `api/routers/threats.py`
-
-Endpoints:
-
-- `POST /api/threats/refresh`  
-  Starts background sync from external feeds.
-- `GET /api/threats/status`  
-  Returns sync progress and latest update counters.
-- `GET /api/threats/stats`  
-  Returns total blocked domains, source counts.
-- `GET /api/threats/recent`  
-  Returns latest added threat rows.
-- `GET /api/threats/check?domain=...`  
-  Validates domain syntax and checks block status.
-- `POST /api/threats/add`  
-  Adds custom blocked domain manually.
-
-Why this router exists:
-
-- threat lifecycle management without direct DB access.
-
-### 9.5 Vault Router
-
-File: `api/routers/vault.py`
-
-Endpoints:
-
-- `POST /api/vault/upload`  
-  Personal vault mode; encrypts with user password.
-- `POST /api/vault/share/generate`  
-  Shared mode; encrypts with server master password and creates signed token link.
-- `GET /api/vault/share/download/{token}`  
-  Verifies token, enforces one-time retrieval, decrypts, returns file.
-- `GET /api/vault/files`  
-  Lists vault records.
-- `POST /api/vault/decrypt`  
-  Decrypts personal vault file with user password.
-
-Why subprocess bridge is used:
-
-- Python route calls native binary (`ENCRYPTOR_BIN`) to keep strong crypto in C++.
-
----
-
-## 10) Frontend Deep Dive (`frontend/`)
-
-### 10.1 App Shell
-
-Files:
-
-- `frontend/src/main.jsx`
-- `frontend/src/App.jsx`
-- `frontend/src/components/Sidebar.jsx`
-
-Tab architecture:
-
-- Dashboard
-- Threats
-- Vault
-
-### 10.2 Dashboard Component
-
-File: `frontend/src/components/Dashboard.jsx`
-
-Behavior:
-
-1. Initial baseline fetch:
-   - `/api/traffic/stats`
-   - `/api/traffic/logs?limit=50`
-   - `/api/traffic/chart`
-2. Opens websocket to `/api/traffic/live`.
-3. On `new_log`, prepends row to log list.
-4. On `update_stats`, updates counters and refreshes chart.
-
-Why this dual approach (HTTP baseline + WS incremental):
-
-- baseline guarantees first render has context
-- websocket gives continuous updates without heavy polling
-
-### 10.3 Threats Component
-
-File: `frontend/src/components/Threats.jsx`
-
-Behavior:
-
-- Fetches stats and recent threats.
-- Polls sync status every 2 seconds.
-- Triggers refresh endpoint.
-- Supports domain check and custom domain add.
-
-Why this UX:
-
-- operator can manage intelligence lifecycle and instantly validate domain status.
-
-### 10.4 Vault Component
-
-File: `frontend/src/components/Vault.jsx`
-
-Modes:
-
-- Personal Vault mode:
-  - upload with password (`/api/vault/upload`)
-  - decrypt with password (`/api/vault/decrypt`)
-- Public Share mode:
-  - upload for JWT link generation (`/api/vault/share/generate`)
-  - one-time download by token endpoint
-
-UX details:
-
-- drag and drop upload
-- animated cards
-- modal password prompts
-- file list refresh
-
----
-
-## 11) Vault Cryptography Engine Deep Dive (`api/encryptor/`)
-
-Primary file: `api/encryptor/main.cpp`
-
-### 11.1 Why Native C++ for Crypto
-
-It uses OpenSSL EVP APIs directly, offering:
-
-- authenticated encryption (AES-GCM)
-- robust KDF (PBKDF2-HMAC-SHA256)
-- efficient stream processing for files
-
-### 11.2 Encryption Path
-
-Functions:
-
-- `derive_key(...)`
-- `do_encrypt(...)`
-
-Process:
-
-1. generate random salt and IV
-2. derive 256-bit key from password + salt
-3. encrypt stream using AES-256-GCM
-4. append GCM tag
-5. output metadata in fixed binary sequence
-
-### 11.3 Decryption Path
-
-Function:
-
-- `do_decrypt(...)`
-
-Process:
-
-1. read salt + IV from file header
-2. derive key from user password
-3. decrypt ciphertext
-4. validate authentication tag
-5. if tag check fails, delete output file
-
-### 11.4 Token Signing and Verification
-
-Modes:
-
-- `sign_token`
-- `verify_token`
-
-Approach:
-
-- custom JWT-like string format:
-  - header.payload.signature
-- base64url encoding
-- HMAC-SHA256 signature
-- payload carries:
-  - `file_id`
-  - `exp`
-  - `one_time`
-
-Why this is used:
-
-- API needs stateless share-link validation tied to cryptographic integrity.
-
----
-
-## 12) Threat Intelligence Pipeline Deep Dive
-
-### 12.1 Updater Script
-
-File: `api/threat_updater.py`
-
-Sources:
-
-- StevenBlack hosts file
-- URLHaus hostfile
-
-Process:
-
-1. fetch list text from remote URLs
-2. parse line-by-line and extract domains
-3. map source/category metadata
-4. bulk insert with `INSERT OR IGNORE`
-5. write sync metrics into `threat_intel_stats`
-
-### 12.2 API-Triggered Background Sync
-
-File: `api/routers/threats.py`
-
-- `POST /api/threats/refresh` schedules `bg_sync_threats()` using FastAPI background tasks.
-- status is held in in-memory `sync_state` + DB metrics.
-
-Why background mode:
-
-- avoid long blocking request while remote list download happens.
-
-### 12.3 Proxy Consumption of Threat Data
-
-File: `proxy/main.c`
-
-- each incoming domain is checked live against `threats`.
-- no app restart needed if DB updates are in place.
-
----
-
-## 13) End-to-End Flows (Step-by-Step Lifecycles)
-
-### 13.1 Flow A: Normal Allowed Traffic to Dashboard
-
-1. Client sends request to proxy port.
-2. `proxy/main.c` worker reads request.
-3. Proxy checks `threats`; domain not blocked.
-4. Proxy forwards request and relays response.
-5. Proxy logs allowed event in `traffic_logs`.
-6. API websocket poller sees new row.
-7. API broadcasts `new_log` and `update_stats`.
-8. `Dashboard.jsx` updates table and counters.
-
-Code anchors:
-
-- `proxy/main.c`
-- `api/websockets_manager.py`
-- `api/routers/traffic.py`
-- `frontend/src/components/Dashboard.jsx`
-
-### 13.2 Flow B: Blocked Domain
-
-1. Request enters proxy.
-2. Threat query returns positive match.
-3. Proxy responds `403 Forbidden`.
-4. Proxy writes blocked log row.
-5. Dashboard receives blocked update and increments blocked counter.
-
-Code anchors:
-
-- `proxy/main.c:is_domain_blocked`
-- `proxy/main.c:log_to_db`
-- `frontend/src/components/Dashboard.jsx`
-
-### 13.3 Flow C: Threat Feed Refresh
-
-1. Operator clicks refresh in Threats UI.
-2. UI posts to `/api/threats/refresh`.
-3. API launches background sync task.
-4. `threat_updater.py` fetches remote feeds and inserts domains.
-5. UI polls `/api/threats/status` and `/api/threats/stats`.
-6. New domains become active for proxy checks.
-
-Code anchors:
-
-- `frontend/src/components/Threats.jsx`
-- `api/routers/threats.py`
-- `api/threat_updater.py`
-- `proxy/main.c`
-
-### 13.4 Flow D: Personal Vault Upload and Decrypt
-
-1. User selects file in vault personal mode.
-2. Frontend sends multipart form (`file`, `password`) to `/api/vault/upload`.
-3. API writes temporary file.
-4. API runs C++ binary in `encrypt` mode.
-5. API stores DB metadata row in `vault_files`.
-6. Later user requests decrypt with password via `/api/vault/decrypt`.
-7. API runs C++ binary in `decrypt` mode and returns file response.
-
-Code anchors:
-
-- `frontend/src/components/Vault.jsx`
-- `api/routers/vault.py`
-- `api/encryptor/main.cpp`
-
-### 13.5 Flow E: Share Link Generation and One-Time Download
-
-1. User uploads in share mode with expiry.
-2. API encrypts file using server master password.
-3. API calls binary `sign_token` mode.
-4. API stores token and expiry in DB.
-5. API returns share URL to UI.
-6. Download endpoint verifies token and checks retrieval status.
-7. Endpoint marks file as retrieved and decrypts with master password.
-8. File is returned to client.
-
-Code anchors:
-
-- `api/routers/vault.py`
-- `api/encryptor/main.cpp`
-- `frontend/src/components/Vault.jsx`
-
----
-
-## 14) Design Tradeoffs and Engineering Decisions
-
-### 14.1 Why SQLite Instead of PostgreSQL/Redis Combo
-
-Chosen for simplicity and portability:
-
-- one file persistence
-- no extra service to manage
-- easy local setup
-
-Tradeoff:
-
-- high-concurrency behavior is weaker than server databases
-- schema drift is easier if not strongly governed
-
-### 14.2 Why Polling for WebSocket Updates Instead of Event Bus
-
-Chosen for straightforward implementation:
-
-- API can poll same DB already used by proxy
-
-Tradeoff:
-
-- periodic query overhead
-- eventual consistency by polling interval (not strict instant event stream)
-
-### 14.3 Why Subprocess for Crypto
-
-Chosen to isolate crypto implementation in one native executable.
-
-Tradeoff:
-
-- process spawn overhead
-- argument handling and output parsing complexity
-
-### 14.4 Why C Proxy + Python API Split
-
-Chosen to align strengths:
-
-- C for network performance/control
-- Python for rapid service development
-
-Tradeoff:
-
-- cross-language contracts must stay synchronized (DB schema and semantics)
-
----
-
-## 15) Known Gaps, Risks, and Improvement Roadmap
-
-This section is intentionally practical for maintainers.
-
-### 15.1 Schema Consistency Program (Priority 0)
-
-Normalize schema contracts between:
-
-- `schema.sql`
-- `api/models.py`
-- SQL statements in:
-  - `api/threat_updater.py`
-  - `api/routers/threats.py`
-  - `proxy/main.c`
-
-Action:
-
-- define one canonical migration source
-- update all SQL and ORM names to match
-- add startup validation tests
-
-### 15.2 Security Hardening Program
-
-Targets:
-
-- replace SQL string interpolation in `proxy/main.c:log_to_db` with prepared statements
-- remove shell-command string risk in proxy interception execution path
-- add auth for API endpoints (`vault`, `threats`)
-- tighten CORS config in `api/main.py`
-
-### 15.3 Observability and Reliability Program
-
-Targets:
-
-- add structured logs with correlation IDs
-- add health and readiness endpoints
-- add retry/backoff and telemetry around threat feed fetches
-- add cleanup policy for temporary decrypted files
-
-### 15.4 Scalability Program
-
-Targets:
-
-- move from SQLite to PostgreSQL when multi-writer pressure grows
-- replace DB poll loop with event-driven transport
-- support additional HTTP methods and robust request parsing
-
----
-
-## 16) Code Reference Atlas (File-by-File)
-
-Use this as an index to jump directly into code.
-
-### Root
-
-- `docker-compose.yml`  
-  Container graph, volumes, and ports.
-- `.env`  
-  Runtime variable defaults.
-- `schema.sql`  
-  Initial table/index definitions.
-- `Makefile`  
-  Common Docker commands.
-
-### Proxy (`proxy/`)
-
-- `proxy/main.c`
-  - queue management: `enqueue`, `dequeue`
-  - remote connect: `connectRemoteServer`
-  - blocking decision: `is_domain_blocked`
-  - DB event persistence: `log_to_db`
-  - HTTPS tunnel relay: `handle_https`
-  - worker pipeline: `worker_thread`
-  - process lifecycle: `main`
-- `proxy/proxy_parse.c`
-  - request parser internals and request reconstruction
-- `proxy/proxy_parse.h`
-  - parser structs and exported parser functions
-- `proxy/Makefile`
-  - compiles proxy and parser with sqlite3 linking
-- `proxy/Dockerfile`
-  - alpine build + runtime executable
-
-### API (`api/`)
-
-- `api/main.py`
-  - DB initialization and FastAPI app setup
-- `api/database.py`
-  - SQLAlchemy engine/session configuration
-- `api/models.py`
-  - ORM entities
-- `api/schemas.py`
-  - pydantic response models
-- `api/websockets_manager.py`
-  - live push manager and DB polling loop
-- `api/threat_updater.py`
-  - external feed ingestion and DB writes
-- `api/routers/traffic.py`
-  - traffic endpoints and WS route
-- `api/routers/threats.py`
-  - threat management endpoints
-- `api/routers/vault.py`
-  - file encryption/decryption/share endpoints
-- `api/encryptor/main.cpp`
-  - AES-GCM and token logic
-- `api/encryptor/Makefile`
-  - native binary build
-- `api/Dockerfile`
-  - API image build and uvicorn command
-
-### Frontend (`frontend/`)
-
-- `frontend/vite.config.js`
-  - local dev server and API proxy
-- `frontend/src/main.jsx`
-  - React entrypoint
-- `frontend/src/App.jsx`
-  - tab routing composition
-- `frontend/src/components/Sidebar.jsx`
-  - navigation
-- `frontend/src/components/Dashboard.jsx`
-  - live analytics view
-- `frontend/src/components/Threats.jsx`
-  - threat workflow view
-- `frontend/src/components/Vault.jsx`
-  - vault workflow view
-- `frontend/src/index.css`
-  - visual system and page styles
-
-### Additional Included Modules (Learning/Legacy)
-
-- `Proxy server/proxyserver.c`
-  - alternate multithreaded proxy with LRU cache
-- `encrypty/main.cpp`
-  - standalone batch crypt processing entrypoint
-- `encrypty/src/app/processes/ProcessManagement.cpp`
-  - shared memory + fork queue manager
-- `encrypty/src/app/encryptDecrypt/Cryption.cpp`
-  - simple byte-shift crypt routine
-
----
-
-## 17) Practical Onboarding Checklist
-
-Use this sequence when onboarding a new developer:
-
-1. Read this manual sections 2 through 5.
-2. Open `docker-compose.yml` and map services.
-3. Trace startup from `api/main.py` and `proxy/main.c`.
-4. Run UI and inspect:
-   - dashboard flow
-   - threat refresh flow
-   - vault upload/decrypt flow
-5. Validate schema alignment between SQL and ORM.
-6. Add one small endpoint in `api/routers/traffic.py`.
-7. Expose it in frontend component.
-8. Add one automated sanity test script for route behavior.
-
----
-
-## 18) Glossary of Terms
-
-- **Gateway Proxy**: service that sits between client and destination server, enforcing policies.
-- **CONNECT**: HTTP method used to create a TCP tunnel (commonly HTTPS through proxy).
-- **Threat Intelligence Feed**: external domain list used to classify/block malicious/tracker domains.
-- **AES-GCM**: authenticated encryption mode (confidentiality + integrity).
-- **PBKDF2**: key derivation algorithm turning passwords into cryptographic keys.
-- **HMAC**: keyed hash used for message integrity and token signatures.
-- **WebSocket**: persistent bi-directional protocol for push updates.
-- **ORM**: object relational mapper (`api/models.py` via SQLAlchemy).
-- **One-time Link**: share token intended to allow a single retrieval.
-
----
-
-## Final Notes for Readers
-
-If you are new:
-
-- Start from `docker-compose.yml` to understand system boundaries.
-- Then read `proxy/main.c` and `api/main.py` side-by-side.
-- Use this manual's references to navigate each flow.
-
-If you are maintaining:
-
-- Prioritize schema normalization and security hardening first.
-- Add tests around threat sync and vault token verification.
-
-If you are evaluating:
-
-- NetShield demonstrates integration across systems programming, backend APIs, frontend observability, and native cryptography in one cohesive project.
-
----
-
-## 19) Chapter-by-Chapter Guided Reading Plan
-
-This chapter gives a practical "study route" for beginners.
-
-### Week 1 Plan (Concept + Runtime)
-
-Day 1:
-
-- Read `docker-compose.yml`.
-- Draw three boxes: Proxy, API, Frontend.
-- Mark shared resources:
-  - `/data/netshield.db`
-  - `/vault`
-
-Day 2:
-
-- Read `api/main.py` slowly.
-- Identify:
+- Runtime graph and mount topology defined in `docker-compose.yml`.
+- Environment defaults and overrides from `.env` and compose `environment`.
+- API startup in `api/main.py` performs:
   - DB bootstrap
-  - router inclusion
-  - startup background task
+  - admin seed/migration
+  - middleware install (rate limiting + CORS)
+  - background tasks (websocket poller + vault cleanup)
+- Auth flow handled in `api/routers/auth.py` and `api/auth_utils.py`.
+- Frontend token-gated shell in `frontend/src/App.jsx`; authenticated requests via `frontend/src/utils/api.js`.
 
-Day 3:
+### Data Structures Used
 
-- Read `proxy/main.c` top to bottom.
-- Mark in notebook:
-  - where requests are accepted
-  - where block decision is made
-  - where DB write happens
+- Environment key/value map:
+  - `DB_PATH`, `PROXY_PORT`, `API_PORT`, `SERVER_SECRET`, `SERVER_MASTER_PASSWORD`, `ADMIN_PASSWORD`, etc.
+- Token storage in browser local storage (`netshield_token` key).
+- In-memory middleware rate-limit map (`api/main.py` requests dictionary keyed by client IP).
 
-Day 4:
+### Why Designed This Way
 
-- Read `frontend/src/components/Dashboard.jsx`.
-- Observe mapping from API/WebSocket payloads to table/chart UI.
+- Compose-based control gives reproducible local and staging behavior.
+- Env-driven secrets and ports keep code static while runtime configuration remains flexible.
+- Route-level auth dependencies provide explicit control over sensitive endpoints.
 
-Day 5:
+### Alternatives Rejected
 
-- Read `api/routers/threats.py` + `api/threat_updater.py`.
-- Verify full refresh workflow.
-
-Day 6:
-
-- Read `api/routers/vault.py`.
-- Follow upload/decrypt/share route logic.
-
-Day 7:
-
-- Read `api/encryptor/main.cpp`.
-- Write your own summary of encrypt/decrypt/sign/verify modes.
-
-### Week 2 Plan (Deep Internalization)
-
-- Compare schema/ORM/SQL for all threat and vault columns.
-- Run one "flow trace" from UI action to DB write.
-- Document one bug candidate and one improvement candidate.
+- **Alternative:** Hardcoded secrets and ports in code.
+  - **Rejected because:** insecure and operationally inflexible.
+- **Alternative:** No authentication in operator API.
+  - **Rejected because:** policy manipulation and vault operations are sensitive.
+- **Alternative:** Full enterprise IAM integration immediately.
+  - **Rejected because:** complexity beyond current product maturity stage.
 
 ---
 
-## 20) What Each Tool Solves (with Alternatives)
+## DATA FLOW (CRITICAL)
 
-This section focuses heavily on **why this specific tool** was picked.
+## Canonical Trace
 
-### 20.1 Docker Compose
+- **Client -> Proxy -> Parsing -> Rule Engine -> Decision -> Response**
 
-Used file: `docker-compose.yml`
+### Stage 1: Client to Proxy Ingress (`proxy/main.c`, `docker-compose.yml`)
 
-Why:
+- The lifecycle starts when a client configured to use the gateway sends traffic to the proxy port declared in `docker-compose.yml` (`${PROXY_PORT:-8888}`).
+- In `proxy/main.c:main()`, the server loop accepts sockets and immediately hands them to `enqueue(...)` instead of processing inline, which is an intentional decision to keep `accept` hot and avoid head-of-line blocking in the listener.
+- A critical internal decision here is bounded admission: `client_queue` is finite (`MAX_CONNECTIONS`), and overflow leads to immediate socket close. This protects process stability by rejecting overload early instead of accepting work that cannot be processed.
+- **Transformation at this stage**:
+  - Kernel-level connection state becomes a queue item (`int client_socket`) in user-space scheduling structures.
+- **Edge cases**:
+  - Traffic bursts can overflow the queue and cause hard rejections; this is expected protective behavior, not a crash.
+  - If the port is wrong or not exposed, there is no app-layer fallback; request never enters system logic.
+  - If proxy process is healthy but all workers are saturated, enqueue can still accept until queue cap, then drops.
 
-- NetShield has multiple services requiring network and volume wiring.
-- Compose allows reproducible local setup.
+### Stage 2: Worker Activation and Request Classification (`proxy/main.c`)
 
-Alternative:
+- `worker_thread(...)` calls `dequeue(...)`, then `sem_wait(&worker_sem)`. The queue controls waiting work, while the semaphore controls concurrently active processing. This dual limit is an internal guardrail against CPU, socket, and DB pressure spikes.
+- Worker then reads bytes with `recv(...)` and classifies by prefix (`CONNECT` vs non-CONNECT).
+- Client identity context is extracted via `getpeername(...)` + `inet_ntop(...)`, populating a telemetry dimension used later in `traffic_logs.client_ip`.
+- **Transformation at this stage**:
+  - Generic connection descriptor becomes protocol-classified request context plus enriched metadata (client IP, first payload chunk).
+- **Edge cases**:
+  - Partial first reads may not contain full headers; this can cause parse failure downstream for non-CONNECT.
+  - Empty/failed `recv` causes early exit without full request semantics.
+  - Extremely slow clients may hit configured socket timeout (`set_socket_timeout`) and terminate path.
 
-- Manual `docker run` commands or shell scripts.
+### Stage 3: Parsing and Normalization (HTTP path) (`proxy/proxy_parse.c`, `proxy/proxy_parse.h`, `proxy/main.c`)
 
-Why not alternative:
+- For non-CONNECT traffic, `ParsedRequest_create()` allocates request object and `ParsedRequest_parse(...)` converts raw bytes into structured fields.
+- Proxy then normalizes specific headers:
+  - Sets `Connection: close` to simplify lifecycle and avoid long keep-alive complexity.
+  - Ensures `Host` header exists when `req->host` is known.
+- Parsed request is reconstructed via `ParsedRequest_unparse(...)` into `forward_buf` before upstream send.
+- **Internal decision rationale**:
+  - Normalization and re-unparse avoids brittle forwarding of malformed or inconsistent headers and creates a deterministic forwarding shape.
+  - Explicitly closing connection reduces complexity in worker lifecycle at cost of some performance.
+- **Transformation at this stage**:
+  - Raw client bytes -> structured request object -> normalized outbound HTTP wire text.
+- **Edge cases**:
+  - Parser failure path currently exits silently from request processing branch with limited explicit client feedback.
+  - Non-standard methods or malformed request lines may fail parse and reduce observability fidelity.
+  - Path or host missing fields can propagate as defaults, potentially degrading downstream analytics quality.
 
-- Harder to maintain and explain to new contributors.
+### Stage 4: Rule Evaluation (`proxy/main.c`, `schema.sql`, `api/threat_updater.py`, `api/routers/threats.py`)
 
-### 20.2 FastAPI
+- Blocking decision is made in `proxy/main.c:is_domain_blocked(...)` through a prepared SQL query against `threats`.
+- Domain normalization strips leading `www.` into `target`, then checks both normalized and original variants.
+- Policy table population happens asynchronously in API control plane:
+  - Bulk updates via `api/threat_updater.py:update_threats()`.
+  - Manual overrides via `api/routers/threats.py:/add`.
+- **Internal decision rationale**:
+  - Policy evaluation is local to proxy process to avoid per-request network RPC dependency.
+  - Prepared statements are used for lookup path to reduce injection risk at decision boundary.
+- **Transformation at this stage**:
+  - Host identifier -> policy bit (`blocked` true/false) for branch control.
+- **Edge cases and contract risks**:
+  - Schema drift between `schema.sql` and runtime assumptions (`category` vs `threat_category`, `is_active`) can silently degrade enforcement.
+  - Domain canonicalization is basic; subdomain matching beyond direct equivalence is limited.
+  - Internationalized domains/punycode normalization is not fully handled, risking bypass or false miss.
 
-Used in:
+### Stage 5: Decision Execution Branches (`proxy/main.c`)
 
-- `api/main.py`
-- `api/routers/*.py`
+- **Blocked branch**:
+  - Proxy writes denial response (`HTTP/1.1 403 Forbidden`).
+  - Immediately records blocked event with `log_to_db(...)`.
+- **Allowed CONNECT branch**:
+  - Proxy opens upstream TCP (`connectRemoteServer`), returns `200 Connection Established`, then relays bidirectional bytes via `handle_https(...)` and `select(...)`.
+- **Allowed HTTP branch**:
+  - Proxy forwards normalized request upstream.
+  - Reads first response chunk, infers status code, then chooses normal passthrough or interception.
+- **Internal decision rationale**:
+  - Explicit branch architecture keeps security decision and transport behavior tightly coupled and deterministic.
+  - CONNECT path avoids TLS termination complexity while still enforcing pre-tunnel domain checks.
+- **Transformation at this stage**:
+  - Policy bit + protocol classification -> transport action and client-visible HTTP state.
+- **Edge cases**:
+  - DNS resolution failures upstream return error responses that may appear as policy allows but connectivity denies.
+  - CONNECT establishes tunnel only after one-time host check; subsequent in-tunnel destinations are opaque by design.
+  - Upstream half-close behavior in select loop can terminate sessions earlier than some clients expect.
 
-Why:
+### Stage 6: Optional Interception Path (`proxy/main.c`, `proxy/vault_helper.c`, `api/routers/vault.py`, `api/encryptor/main.cpp`)
 
-- clean route declaration
-- async support for websocket and startup tasks
-- minimal boilerplate
+- On HTTP responses, proxy inspects headers (`Content-Type`, `Content-Disposition`) to detect candidate downloadable payloads.
+- If interception criteria pass, `intercept_and_vault(...)` in `proxy/vault_helper.c` streams content to encryptor subprocess pipeline, writes encrypted artifact to `/vault`, and logs vault metadata (`auto_intercept` marker semantics).
+- Proxy then returns an interception confirmation HTML page to client rather than original payload.
+- **Internal decision rationale**:
+  - Interception sits in proxy because only proxy sees streaming response before browser writes file.
+  - Using subprocess keeps crypto primitive isolated and language-agnostic.
+- **Transformation at this stage**:
+  - Upstream payload stream -> encrypted vault artifact + metadata row + user-facing interception acknowledgment.
+- **Edge cases**:
+  - Header-based heuristic can miss malicious payloads with uncommon MIME labeling.
+  - False positives can intercept benign downloads unexpectedly.
+  - If intercept pipeline fails after partial intake, client may get inconsistent behavior (no original file, failed vault entry).
+  - Filename extraction from headers/path may be absent or malformed, generating generic names.
 
-Alternative:
+### Stage 7: Logging and Persistent Event Contract (`proxy/main.c`, `schema.sql`, `api/models.py`, `api/database.py`)
 
-- Flask + extensions, Django REST, Node/Express.
+- Every decision path attempts event insertion through `log_to_db(...)` into `traffic_logs`.
+- Logged dimensions include domain, method, path, status, request/response size, blocked flag, and client IP.
+- API reads same database using SQLAlchemy sessions configured in `api/database.py`.
+- **Internal decision rationale**:
+  - Shared persistence is the contract between enforcement plane and analytics plane.
+  - Logging in-request path ensures high fidelity but trades throughput for immediate durability.
+- **Transformation at this stage**:
+  - Ephemeral runtime execution facts -> durable telemetry rows.
+- **Edge cases**:
+  - `log_to_db(...)` currently uses string interpolation rather than fully bound parameters; malformed content can produce SQL errors.
+  - SQLite write contention under bursts can delay writes despite mutex + busy timeout.
+  - Schema mismatch across services can cause partial failure where proxy runs but analytics degrade.
 
-Why this fit:
+### Stage 8: API Materialization and Broadcast (`api/websockets_manager.py`, `api/routers/traffic.py`)
 
-- lightweight and clear for service-layer orchestration.
+- Background task `poll_database_for_updates()` tracks `last_seen_id` and queries incremental new rows.
+- New rows are transformed to websocket JSON events (`type: new_log`), while aggregate counts are transformed into `update_stats`.
+- REST endpoints in `api/routers/traffic.py` provide on-demand snapshots:
+  - `/logs` for recent rows.
+  - `/stats` for aggregate counters, bandwidth sums, top domains, threat distribution, and system stats.
+  - `/chart` for 24-hour hourly bucket transformation.
+- **Internal decision rationale**:
+  - Polling architecture avoids additional infra dependency and keeps event model understandable.
+  - Hybrid push + pull supports both initial state and low-latency incremental updates.
+- **Transformation at this stage**:
+  - SQL rows -> API schemas -> websocket/REST payload contracts.
+- **Edge cases**:
+  - Poll loop can lag under heavy insert rates and large query windows.
+  - Sequential broadcast to many websocket clients can cause slow-client drag.
+  - Stats and log events can arrive with short temporal skew, causing temporary UI mismatch.
 
-### 20.3 SQLAlchemy
+### Stage 9: Frontend State Reconciliation (`frontend/src/components/Dashboard.jsx`, `frontend/src/utils/api.js`)
 
-Used in:
+- Dashboard bootstraps with parallel REST fetches (`/stats`, `/logs`, `/chart`) through `authFetch`.
+- WebSocket (`/api/traffic/live`) appends `new_log` events and applies `update_stats`; chart refresh is intentionally delayed to absorb backend update timing.
+- UI computes derivatives (e.g., active worker percentage from `system_stats.active_workers`) and renders cards, chart, and table.
+- **Internal decision rationale**:
+  - Start with baseline snapshot, then apply deltas for responsiveness.
+  - Keep state local in component for simpler feature iteration.
+- **Transformation at this stage**:
+  - API payloads -> normalized React state -> visual operator signals.
+- **Edge cases**:
+  - Reconnect loops may duplicate perceived state transitions if stale messages arrive during reconnect.
+  - Inconsistent timestamp timezone handling can slightly distort perceived ordering.
+  - Missing fields from backend defaults can render as zeros and mask upstream contract breaks.
 
-- `api/database.py`
-- `api/models.py`
-- partial use in routers (`traffic.py`, `vault.py`)
+### Stage 10: Control Side-Flows Affecting Main Trace
 
-Why:
-
-- model-driven table definitions
-- easier migrations/refactors over raw SQL-only approach
-
-Alternative:
-
-- raw sqlite3 everywhere
-
-Why mixed approach happened:
-
-- project combines older direct SQL usage with newer ORM usage.
-- this is powerful but must be normalized.
-
-### 20.4 sqlite3 C API in Proxy
-
-Used in:
-
-- `proxy/main.c`
-
-Why:
-
-- direct and fast DB interaction in C.
-- no extra service dependency.
-
-Alternative:
-
-- send logs over HTTP to API and only API writes DB.
-
-Why current design:
-
-- lower complexity in immediate proxy event persistence.
-
-### 20.5 React + Component Architecture
-
-Used in:
-
-- `frontend/src/App.jsx`
-- `frontend/src/components/*`
-
-Why:
-
-- clear separation of feature panels (Dashboard, Threats, Vault).
-- stateful interactive UI.
-
-Alternative:
-
-- server-rendered templates or vanilla JS SPA.
-
-Why current choice:
-
-- easier to evolve and scale UI interactions.
-
-### 20.6 OpenSSL (C++)
-
-Used in:
-
-- `api/encryptor/main.cpp`
-
-Why:
-
-- battle-tested primitives and APIs.
-- explicit control over cryptographic operations.
-
-Alternative:
-
-- Python cryptography packages only.
-
-Why hybrid approach:
-
-- native crypto in one binary reused by multiple API operations.
+- **Threat update flow** (`frontend/src/components/Threats.jsx` -> `api/routers/threats.py` -> `api/threat_updater.py`) modifies future rule decisions seen in Stage 4.
+- **Vault share/personal flows** (`frontend/src/components/Vault.jsx` -> `api/routers/vault.py` -> `api/encryptor/main.cpp`) produce artifact lifecycle data that intersects with interception behavior in Stage 6.
+- **Auth flow** (`frontend/src/components/Login.jsx`, `api/routers/auth.py`, `api/auth_utils.py`) controls which operators can invoke control endpoints.
+- These are side-flows because they do not process each request directly but alter policy, access, and artifact behavior that shape future request outcomes.
 
 ---
 
-## 21) Detailed Design Flow (From Requirement to Module)
+## DESIGN DECISIONS
 
-This chapter shows likely requirement-to-code mapping.
+## Why Proxy-Based Approach?
 
-### Requirement A: "Block known malicious domains"
+- A proxy is chosen because it creates one deterministic choke point where request intent is still visible before payload leaves local trust boundary. This is required for immediate allow/deny decisions in `proxy/main.c` without modifying endpoints.
+- The approach allows enforcement and telemetry to be co-located in one execution path (`worker_thread` + `log_to_db`), which reduces ambiguity about what was decided versus what was observed.
+- Proxy-based architecture also enables optional interception before browser persistence, which cannot be implemented cleanly in API-only analytics designs.
+- The decision reflects an internal priority: **control at ingress over distributed control at endpoints**, because endpoint agents create rollout and trust-management overhead.
 
-Design choices:
+**File mapping**
 
-- store blocked domains in DB table
-- check domain for each request in proxy
-- respond with 403 if blocked
+- Decision execution: `proxy/main.c`
+- Runtime wiring: `docker-compose.yml`
+- Policy data source: `api/threat_updater.py`, `api/routers/threats.py`
+- Storage contract: `schema.sql`, `api/models.py`
+- Operator visibility: `api/routers/traffic.py`, `api/websockets_manager.py`, `frontend/src/components/Dashboard.jsx`
 
-Implemented in:
+**Alternatives considered and rejected**
 
-- `api/threat_updater.py` (populate domain list)
-- `api/routers/threats.py` (manual add/check/sync trigger)
-- `proxy/main.c:is_domain_blocked` (enforcement)
+- **Endpoint agents on every client**
+  - Rejected for higher deployment, update, and trust-surface complexity.
+  - Would fragment policy logic across machines and reduce central observability.
+- **DNS-only sinkhole**
+  - Rejected because it lacks full HTTP metadata context (`method`, `path`, status behavior) captured in `traffic_logs`.
+  - Harder to support payload interception semantics.
+- **API-only post-hoc analysis**
+  - Rejected because analysis without inline enforcement cannot stop risky requests in real time.
 
-### Requirement B: "Show live analytics dashboard"
+## Why This Parsing Method?
 
-Design choices:
+- Structured parser (`proxy/proxy_parse.c`) is used because enforcement decisions depend on reliable extraction of host and path fields. Raw substring inspection is too brittle under header/order variations.
+- Parser-to-unparser workflow gives a controlled place to normalize forwarding semantics (`Connection: close`, Host header repair), which reduces transport ambiguity and simplifies worker lifecycle.
+- This method is an internal compromise between two extremes: fully transparent byte relay (fast, low control) and full RFC-exhaustive parsing frameworks (high control, high complexity).
+- The decision also supports traceability: once request fields are structured, logs and analytics become semantically stable.
 
-- persist each decision in `traffic_logs`
-- expose REST baseline endpoints
-- push incremental updates using websocket
+**File mapping**
 
-Implemented in:
+- Parser logic: `proxy/proxy_parse.c`, `proxy/proxy_parse.h`
+- Parser integration: `proxy/main.c`
+- Downstream dependence on parsed outputs: `proxy/main.c` (rule check, response logging), `api/routers/traffic.py` (field-level analytics)
 
-- `proxy/main.c:log_to_db`
-- `api/routers/traffic.py`
-- `api/websockets_manager.py`
-- `frontend/src/components/Dashboard.jsx`
+**Alternatives rejected**
 
-### Requirement C: "Encrypt and securely share files"
+- **Raw passthrough + minimal substring checks**
+  - Rejected due to fragile host extraction and unsafe header manipulation.
+  - Increases risk of malformed forwarding and inconsistent behavior under edge clients.
+- **Large external parser framework**
+  - Rejected to preserve low dependency footprint and educational transparency.
+  - Added complexity would slow iteration relative to project maturity stage.
+- **Regex-driven ad hoc parser**
+  - Rejected as a maintenance trap; difficult to reason about under malformed inputs and corner cases.
 
-Design choices:
+## Why This Rule Structure?
 
-- native AES-GCM encryption engine
-- API routes orchestrate file handling and metadata
-- tokenized share links with expiry and one-time semantics
+- Rules are stored in shared SQLite because this gives one durable, queryable policy source consumed by both proxy and API without network hops.
+- The structure combines automated external ingestion (`api/threat_updater.py`) with manual operator edits (`api/routers/threats.py:/add`), which is essential for balancing scale and emergency response.
+- Proxy executes rules synchronously at request time (`is_domain_blocked`) to guarantee deterministic enforcement.
+- The design intentionally keeps rule evaluation simple (domain match + active status) to maintain predictability in traffic path; sophistication is pushed to feed preparation and policy management plane.
 
-Implemented in:
+**File mapping**
 
-- `api/encryptor/main.cpp`
-- `api/routers/vault.py`
-- `frontend/src/components/Vault.jsx`
+- Runtime lookup: `proxy/main.c:is_domain_blocked`
+- Feed ingestion: `api/threat_updater.py`
+- Rule API controls: `api/routers/threats.py`
+- Schema/model contracts: `schema.sql`, `api/models.py`
+- UI control and visibility: `frontend/src/components/Threats.jsx`
 
-### Requirement D: "Operator-manageable threat intelligence"
+**Alternatives rejected**
 
-Design choices:
+- **Static file-only rules**
+  - Rejected because policy freshness and source attribution are weak.
+  - Does not naturally expose operational stats to UI/control plane.
+- **Remote API rule decision per request**
+  - Rejected because per-request network dependency harms latency and resilience.
+  - Failure mode becomes "API outage disables policy checks."
+- **In-memory proxy-only rule map**
+  - Rejected due to lack of durability and weak cross-service observability.
 
-- external source integration
-- asynchronous refresh
-- status and stats endpoints
+## Cross-Cutting Internal Decisions
 
-Implemented in:
+### Decision: Hybrid Real-Time Model (REST bootstrap + WebSocket deltas)
 
-- `api/threat_updater.py`
-- `api/routers/threats.py`
-- `frontend/src/components/Threats.jsx`
+- Chosen to avoid cold-start state gaps while still giving low-latency updates.
+- File mapping: `api/routers/traffic.py`, `api/websockets_manager.py`, `frontend/src/components/Dashboard.jsx`.
+- Edge case accepted: short inconsistency windows between pushed logs and pulled aggregates.
 
----
+### Decision: Mixed ORM + Raw SQL
 
-## 22) Function-Level Walkthrough: Proxy Core
+- Chosen for development speed where some routes required quick operational queries while core entities use ORM.
+- File mapping: raw SQL in `api/routers/threats.py`, ORM in `api/routers/traffic.py` and `api/models.py`.
+- Risk acknowledged: schema drift and naming mismatch can create subtle runtime faults.
 
-File: `proxy/main.c`
+### Decision: Native Crypto via Subprocess Boundary
 
-### `enqueue(int client_socket)` and `dequeue()`
+- Chosen to keep cryptographic primitives in C++ (`api/encryptor/main.cpp`) and orchestration in Python (`api/routers/vault.py`).
+- Benefit: strong primitive control and reusable CLI-like interface.
+- Cost: process spawn overhead and stricter contract handling requirements.
 
-Purpose:
+### Decision: Local Simplicity Over Distributed Scale
 
-- Implements producer/consumer queue for accepted sockets.
-
-Why:
-
-- decouples accept loop from connection processing.
-
-### `connectRemoteServer(char *host_addr, int port_num)`
-
-Purpose:
-
-- resolves remote host and opens connection.
-
-Why:
-
-- central helper reused by CONNECT and normal HTTP paths.
-
-### `is_domain_blocked(sqlite3 *db, const char *domain)`
-
-Purpose:
-
-- query threat table and return binary decision.
-
-Why:
-
-- local synchronous enforcement where traffic enters.
-
-### `log_to_db(...)`
-
-Purpose:
-
-- audit each request decision for analytics.
-
-Why:
-
-- dashboard and metrics depend on consistent event stream.
-
-### `handle_https(int client_sock, int remote_sock)`
-
-Purpose:
-
-- bidirectional byte relay for CONNECT tunnel.
-
-Why:
-
-- maintain end-to-end TLS traffic pass-through while still controlling domain-level access.
-
-### `worker_thread(void *arg)`
-
-Purpose:
-
-- execute full per-connection workflow.
-
-Contains:
-
-- client request receive
-- CONNECT branch
-- parser branch
-- block decisions
-- forwarding
-- interception logic
-- DB logging
-
-### `main()`
-
-Purpose:
-
-- initialize runtime and start accept loop.
+- Chosen deliberately in early architecture to keep deploy friction low (`docker-compose.yml`, SQLite shared volume).
+- This allows rapid iteration and clear file-level ownership.
+- Deferred concerns include distributed locking, horizontal scale, and centralized broker/event infrastructure.
 
 ---
 
-## 23) Function-Level Walkthrough: API Core
+# PART 3: LOW-LEVEL IMPLEMENTATION (3X DEEPER)
 
-### File: `api/main.py`
+## 1) REQUEST HANDLING
 
-#### `init_db()`
+### 1.1 Exact Interception Boundary and Admission Control (`proxy/main.c`)
 
-Purpose:
+- The real interception boundary is the first successful `accept(...)` call in `proxy/main.c:main()`. At this point, the system has committed kernel resources to a client session and must decide whether to absorb, defer, or drop work.
+- The system does **not** process accepted sockets inline. Instead it inserts socket descriptors into a bounded ring queue through `enqueue(...)`, protected by `queue_mutex` and signaled via `queue_cond`.
+- Internal decision reason: this decouples transport admission latency from downstream processing latency, so short spikes do not freeze listener progress.
+- The queue capacity (`MAX_CONNECTIONS`) is a deliberate backpressure valve. If queue is full, the proxy closes the new socket immediately. This is an overload-protection choice that favors process survivability over universal acceptance.
+- Edge case reasoning: under sustained overload, users observe connection failures earlier, but the process remains alive and deterministic rather than collapsing under unbounded thread or memory growth.
 
-- initialize DB file and schema when missing.
+### 1.2 Multi-Stage Concurrency Model and Why It Exists (`proxy/main.c`)
 
-Why:
+- NetShield uses two orthogonal controls:
+  - queue depth controls *pending* work,
+  - semaphore (`worker_sem`) controls *active* work.
+- Workers call `dequeue()` first and `sem_wait(&worker_sem)` second, producing a staged model where scheduling and execution pressure are managed separately.
+- Internal decision reason: queue alone cannot protect expensive branches like DB writes and interception subprocess streaming. Semaphore alone cannot smooth bursts during worker wake/sleep transitions.
+- This architecture also enables lightweight telemetry of active load (`sem_getvalue` -> `system_stats.active_workers`) every 10 processed calls.
+- Edge case:
+  - `NUM_THREADS` is 20 but semaphore limit is 50. This mismatch means the effective concurrency ceiling is thread-count bound first, then semaphore bound second. That is acceptable now, but it reveals that the semaphore is currently more of a future guardrail than an active limiter.
 
-- bootstraps first run without external manual SQL step.
+### 1.3 Socket Lifecycle and Timeouts (`proxy/main.c`)
 
-#### startup event
+- Before request parsing, worker sets both receive and send timeouts with `set_socket_timeout(...)` on client socket, and later on upstream socket when created.
+- Internal decision reason: avoid dead worker slots due to half-open clients or slow upstream peers.
+- Request handling lifecycle at socket level:
+  - client socket read first chunk,
+  - determine branch,
+  - optional upstream socket connect,
+  - response relay,
+  - log,
+  - close client and release semaphore.
+- Edge cases:
+  - Timeout-driven session termination can look like random transport failure to clients.
+  - A valid but very slow long-lived interaction might be truncated by timeout policy.
+  - If upstream stalls after partial response, response-size accounting can undercount final intended payload.
 
-- launches websocket polling background task.
+### 1.4 Protocol Branching: CONNECT vs Parsed HTTP (`proxy/main.c`)
 
-Why:
+- Branch decision is prefix test on first received bytes.
+- **CONNECT path**:
+  - parse host/port with `sscanf`,
+  - check policy (`is_domain_blocked`),
+  - block with 403 or establish tunnel (`handle_https`).
+- **HTTP path**:
+  - parse through `ParsedRequest_parse(...)`,
+  - normalize headers,
+  - check policy,
+  - reconstruct request (`ParsedRequest_unparse`) and forward.
+- Internal decision reason: CONNECT has distinct semantics (tunnel establishment) and should not share the same parse-and-rewrite pipeline as explicit HTTP request lines.
+- Edge case:
+  - CONNECT parsing uses string heuristics and can mis-handle unusual authority formats.
+  - HTTPS traffic beyond CONNECT handshake is opaque by design; only initial host authority is policy-visible.
 
-- keeps live feed system always active while API is up.
+### 1.5 End-to-End Request Lifecycle with Failure Paths
 
-### File: `api/websockets_manager.py`
+- **Step A:** `accept` returns fd.
+  - failure mode: accept errors are skipped and loop continues.
+- **Step B:** `enqueue`.
+  - failure mode: full queue -> immediate close.
+- **Step C:** worker dequeue + semaphore claim.
+  - failure mode: blocked wait until slot available.
+- **Step D:** first `recv`.
+  - failure mode: <=0 -> cleanup and close.
+- **Step E:** classify and parse/extract host.
+  - failure mode: parser error or malformed CONNECT host -> request not fully processed.
+- **Step F:** rule engine check.
+  - failure mode: DB unavailable tends toward allow-path behavior in current implementation.
+- **Step G:** execute allow/block action.
+  - failure mode: upstream connect failure -> synthetic gateway error.
+- **Step H:** log to DB.
+  - failure mode: SQL error logged to stderr; request still already executed.
+- **Step I:** close sockets, post semaphore, optional active-workers stat write.
 
-#### `ConnectionManager`
+### 1.6 Internal Decisions Most Contributors Miss
 
-Purpose:
-
-- track active websocket clients and broadcast payloads.
-
-Methods:
-
-- `connect`
-- `disconnect`
-- `broadcast_log`
-- `broadcast_stats`
-
-#### `poll_database_for_updates()`
-
-Purpose:
-
-- detect new traffic rows and push updates.
-
-Why:
-
-- glue between DB writes in proxy and UI real-time behavior.
-
-### File: `api/routers/traffic.py`
-
-#### `get_traffic_logs`
-- paginated log retrieval
-
-#### `get_traffic_stats`
-- aggregated counters
-
-#### `get_traffic_chart`
-- hourly bucketization for 24h graph
-
-#### websocket endpoint
-- lifecycle for `/api/traffic/live`
-
-### File: `api/routers/threats.py`
-
-#### `bg_sync_threats`
-- invokes updater, updates in-memory status.
-
-#### `trigger_sync`
-- async refresh trigger.
-
-#### `get_sync_status`, `get_threat_stats`, `get_recent_threats`
-- operator visibility.
-
-#### `check_domain`
-- regex validation + DB lookup.
-
-#### `add_custom_threat`
-- insert custom domain with guard against duplicates.
-
-### File: `api/routers/vault.py`
-
-#### `upload_file`
-- personal encryption with user password.
-
-#### `share_generate`
-- server-password encryption + signed token generation.
-
-#### `share_download`
-- token verify + one-time check + decrypt.
-
-#### `list_files`
-- vault metadata listing.
-
-#### `decrypt_manual_file`
-- personal decrypt path with password.
+- Logging is in-line with request execution, not deferred. This is consistency-favoring but throughput-costly.
+- Policy check is local SQLite call, not API RPC. This is latency-favoring but schema-coupling heavy.
+- `Connection: close` normalization in HTTP path intentionally avoids complex keep-alive management in proxy workers.
+- Confirmation HTML on interception prioritizes user clarity over transparent passthrough semantics.
 
 ---
 
-## 24) Function-Level Walkthrough: Frontend Core
+## 2) PARSING LOGIC
 
-### File: `frontend/src/App.jsx`
+### 2.1 Parsing Pipeline Internals (`proxy/proxy_parse.c`, `proxy/proxy_parse.h`)
 
-Role:
+- `ParsedRequest_create()` initializes request object and default header array (`DEFAULT_NHDRS`).
+- `ParsedRequest_parse(...)` enforces input bounds (`MIN_REQ_LEN`, `MAX_REQ_LEN`) and copies input into mutable `tmp_buf`.
+- Request validation order is important:
+  1. verify `\r\n\r\n` terminator exists,
+  2. isolate request line up to first `\r\n`,
+  3. tokenize method/URI/version,
+  4. split URI into protocol/host/path/port,
+  5. parse headers line-by-line.
+- Internal decision reason: fail early before allocating deeper structures if structural invariants are broken.
 
-- central tab state and conditional rendering.
+### 2.2 Header Storage Model and Implications
 
-Why:
+- Headers are stored in dynamically resized array of `ParsedHeader`, not linked list in runtime code despite older comments.
+- `ParsedHeader_set(...)` removes duplicates first (`ParsedHeader_remove`) then appends new key/value, reallocating when capacity is reached.
+- Complexity:
+  - header lookup is linear `O(H)` by key (`ParsedHeader_get`),
+  - insertion can trigger amortized `O(1)` append with occasional `O(H)` resize copy.
+- Internal decision reason: array structure is cache-friendly and simple for moderate header counts, avoiding pointer-heavy linked-list churn.
 
-- simple app-level page switching without router complexity.
+### 2.3 Canonicalization and Reconstruction
 
-### File: `frontend/src/components/Sidebar.jsx`
+- After parse, `ParsedRequest_unparse(...)` rebuilds request-line + headers into outbound buffer.
+- The proxy then forces deterministic header shape (`Connection: close`, Host backfill).
+- Internal decision reason: reconstructing output from structured fields reduces accidental forwarding of malformed line endings and inconsistent header casing/order artifacts.
 
-Role:
+### 2.4 Parsing Edge Cases Deep Dive
 
-- interaction menu to set active tab.
+- **Partial packet (most critical)**
+  - Parser expects header terminator in first read chunk.
+  - If first `recv` ends mid-header, parse fails and request flow degrades.
+  - This is a known limitation of single-shot initial read strategy.
+- **Method restriction**
+  - Parser explicitly accepts only GET in current implementation.
+  - POST/PUT/PATCH valid proxy traffic may fail parse and never reach policy/logging fidelity intended for general HTTP.
+- **Absolute URI dependency**
+  - Parser path assumes absolute-form URI (`http://...`).
+  - Origin-form request lines common in some proxy/client setups can fail parse.
+- **Header parse assumptions**
+  - `ParsedHeader_parse` expects colon and `\r\n`; malformed or folded headers can break parsing.
+- **Port parsing**
+  - `strtol` validation is basic and does not enforce complete numeric token sanitization beyond conversion error path.
 
-Why:
+### 2.5 Internal Tradeoff Decision
 
-- clear separation between navigation and feature panels.
-
-### File: `frontend/src/components/Dashboard.jsx`
-
-Role:
-
-- observability dashboard.
-
-Important behavior:
-
-- baseline fetch + websocket incremental stream.
-- reconnect strategy when websocket closes.
-
-### File: `frontend/src/components/Threats.jsx`
-
-Role:
-
-- threat source stats and control panel.
-
-Important behavior:
-
-- periodic polling for refresh state.
-- user-triggered domain check and custom inserts.
-
-### File: `frontend/src/components/Vault.jsx`
-
-Role:
-
-- file handling UX for encryption workflows.
-
-Important behavior:
-
-- mode toggle (personal/share)
-- drag-drop upload and form upload
-- one-time/shared download and personal decrypt flow
+- NetShield chooses a strict parser with narrow accepted grammar because predictable behavior is prioritized over universal protocol compatibility at this project phase.
+- Reasoning: for enforcement tooling, deterministic parse outcomes are safer than permissive parsing that might misclassify host/path.
+- Cost accepted: narrower client compatibility and possible false-negative coverage of some legitimate request shapes.
 
 ---
 
-## 25) Architecture Quality Notes for Recruiters and Engineers
+## 3) RULE ENGINE (MOST IMPORTANT, DEEPEST)
 
-What is technically notable:
+### 3.1 Rule Definition Surfaces and Contract Sources
 
-1. Cross-language integration:
-   - C (proxy) + Python (API) + JS (frontend) + C++ (crypto).
-2. Real-time data plane to UI:
-   - persistent telemetry loop from DB to websocket.
-3. Practical security intent:
-   - domain blocklist, encrypted vault, one-time retrieval semantics.
-4. Systems programming + product interface:
-   - low-level network handling with user-facing control dashboard.
+- Runtime enforcement reads from `threats` table through `proxy/main.c:is_domain_blocked(...)`.
+- Rule population surfaces:
+  - automated streaming feeds in `api/threat_updater.py`,
+  - manual injections in `api/routers/threats.py:/add`,
+  - status and introspection endpoints in `api/routers/threats.py`.
+- Contract risk: `schema.sql` currently defines `threat_category/date_added` while updater/routes/proxy use `category/added_timestamp/is_active`. This mismatch is not cosmetic; it can disable or distort rule behavior depending on actual DB initialization history.
 
-What should be improved before production:
+### 3.2 Matching Runtime Algorithm (Exact)
 
-- schema governance
-- authentication and authorization
-- safer command execution and SQL construction
-- stronger test coverage
+- Input: `domain` string from request context.
+- Normalize: if `domain` starts with `www.`, produce `target = domain + 4`, else keep as-is.
+- Query:
+  - `SELECT id FROM threats WHERE (domain = ? OR domain = ?) AND is_active = 1 LIMIT 1;`
+- Bind: normalized target and original domain.
+- Execute single `sqlite3_step`.
+- Output:
+  - row -> blocked true,
+  - no row or prepare failure -> blocked false.
+- Internal decision reason: exact-match SQL check gives deterministic and explainable policy behavior with minimal branch complexity.
 
----
+### 3.3 Rule Engine Data Structures and Why They Matter
 
-## 26) Troubleshooting by Symptom (Beginner Friendly)
+- **Proxy-side in-memory structure:** none for rule corpus. Only transient strings and sqlite statement handles.
+- **Persistent structure:** SQLite B-tree-backed table/index (`threats`, `idx_threats_domain` in `schema.sql`).
+- **Updater structure:** feed config dictionary (`FEEDS`) + batched tuple list (`batch`) of candidate entries.
+- **Control-plane structure:** in-memory `sync_state` dict for single-process synchronization status.
+- Internal decision reason: avoiding in-memory corpus duplication reduces stale-cache risk and removes explicit invalidation protocol complexity.
 
-### Symptom: Dashboard shows no live updates
+### 3.4 Complexity Analysis (Runtime + Update + Operational)
 
-Check:
+- Let:
+  - `N` = number of threat rows,
+  - `R` = requests/sec,
+  - `L` = lines in feed input,
+  - `B` = inserted domains.
+- **Per-request rule lookup**
+  - expected `O(log N)` B-tree lookup,
+  - plus constant overhead for prepare/bind/step/finalize.
+- **Throughput implication**
+  - total rule-check work scales as `O(R log N)`.
+  - prepare-per-request adds constant overhead that could be reduced by statement reuse, but code currently chooses simplicity.
+- **Update path**
+  - feed parse `O(L)`,
+  - batch insert roughly `O(B log N)` (index maintenance included),
+  - duplicate suppression via `INSERT OR IGNORE` adds write-attempt cost even for existing domains.
+- **Memory**
+  - proxy runtime incremental memory near `O(1)` per request for rule logic,
+  - updater batch memory `O(k)` where `k` up to chunk size (5000).
 
-1. Is proxy writing `traffic_logs`?
-   - inspect code path in `proxy/main.c:log_to_db`.
-2. Is websocket polling task running?
-   - startup event in `api/main.py`.
-3. Is frontend websocket connected?
-   - `Dashboard.jsx` sets `wsStatus`.
+### 3.5 Why This Approach Was Chosen Over In-Memory Structures
 
-### Symptom: Threat refresh says success but blocks do not apply
+- Immediate consistency between API updates and proxy decisions without explicit pub/sub invalidation.
+- Lower implementation complexity in a multi-language codebase.
+- Operational introspection remains SQL-native, which helps debugging and dashboard coupling.
+- Internal decision logic: team chose *consistency + simplicity + inspectability* over microsecond-level lookup optimization.
 
-Check:
+### 3.6 Alternatives Rejected and Internal Rationale
 
-1. Column name mismatches between schema and updater SQL.
-2. SQL insert target fields in `api/threat_updater.py`.
-3. query field names in `proxy/main.c:is_domain_blocked`.
+- **Hash map in proxy loaded at startup**
+  - pro: average `O(1)` lookup.
+  - con: stale unless reload protocol exists; hard to synchronize with API updates in real time.
+- **Trie/suffix tree for wildcard domain matching**
+  - pro: efficient subdomain pattern matching.
+  - con: significantly more complexity for updates/deletes and cross-language representation.
+- **Bloom filter pre-check**
+  - pro: reduces DB lookups for obvious misses.
+  - con: false positives still require DB confirmation; introduces probabilistic behavior and maintenance complexity.
+- **Remote rule microservice**
+  - pro: centralized policy logic.
+  - con: network dependency in hot path; new outage class where policy checks fail due to service reachability.
 
-### Symptom: Vault share download fails
+### 3.7 Edge Cases and Security Posture Implications
 
-Check:
+- **Schema drift fail-open tendency**
+  - if query prepare fails, function returns not blocked.
+  - security implication: schema mistakes can silently weaken enforcement.
+- **Canonicalization gaps**
+  - only strips `www.`; does not robustly handle punycode/unicode normalization, trailing dots, mixed-case edge variants beyond lowercase assumptions.
+- **Exact-match boundary**
+  - `a.bad.com` and `bad.com` are independent unless both listed. This can under-block families when only parent domain is present.
+- **Concurrent update/read contention**
+  - large batch updates can increase SQLite lock pressure and lookup latency spikes.
+- **Control-plane lock scope**
+  - `sync_state` prevents concurrent refresh in one API process only. Multi-process deployments can still launch overlapping updates.
 
-1. token verification path in `api/routers/vault.py`
-2. binary output behavior in `api/encryptor/main.cpp`
-3. env vars for secrets/master password
+### 3.8 Internal Decisions for Next Hardening (Documented)
 
-### Symptom: API boots but DB data appears inconsistent
-
-Check:
-
-1. whether DB already existed before startup
-2. interaction between `schema.sql` and `models.Base.metadata.create_all`
-3. table column contracts in all SQL statements
-
----
-
-## 27) Security Review Starter Guide
-
-For each category, inspect these files.
-
-### Input Validation
-
-- `api/routers/threats.py` (domain regex checks)
-- `api/routers/vault.py` (form fields, token path)
-- `proxy/main.c` (request and header extraction)
-
-### Authentication/Authorization
-
-- currently minimal for API routes
-- start hardening in:
-  - `api/main.py`
-  - all router modules
-
-### Secret Handling
-
-- `.env`
-- `api/routers/vault.py` (`SERVER_SECRET`, `MASTER_PASSWORD`)
-- subprocess argument handling in vault route calls
-
-### Data Integrity
-
-- `api/encryptor/main.cpp` tag verification and HMAC checks
-- one-time retrieval state updates in `api/routers/vault.py`
-
-### Command Injection / Shell Risks
-
-- proxy interception shell command assembly in `proxy/main.c`
-
----
-
-## 28) Suggested Test Matrix (What to Test and Why)
-
-### Proxy Decision Tests
-
-- blocked domain returns 403
-- allowed domain forwards successfully
-- CONNECT handling with blocked and allowed hosts
-
-Files under test:
-
-- `proxy/main.c`
-
-### API Traffic Tests
-
-- `/api/traffic/logs` pagination and ordering
-- `/api/traffic/stats` counter integrity
-- `/api/traffic/chart` hourly bucket correctness
-
-Files under test:
-
-- `api/routers/traffic.py`
-
-### Threat Pipeline Tests
-
-- refresh trigger and status transitions
-- source count updates
-- custom domain add and duplicate rejection
-
-Files under test:
-
-- `api/routers/threats.py`
-- `api/threat_updater.py`
-
-### Vault Tests
-
-- personal upload/decrypt success and wrong password failure
-- shared upload/token verify/expiry path
-- one-time retrieval enforcement
-
-Files under test:
-
-- `api/routers/vault.py`
-- `api/encryptor/main.cpp`
-
-### Frontend Integration Tests
-
-- dashboard baseline render
-- websocket incremental updates
-- vault mode toggle and upload actions
-
-Files under test:
-
-- `frontend/src/components/Dashboard.jsx`
-- `frontend/src/components/Vault.jsx`
-- `frontend/src/components/Threats.jsx`
+- Add canonicalization function shared across updater and proxy for domain normalization parity.
+- Move schema governance to explicit migrations so proxy query contracts cannot silently diverge.
+- Consider prepared-statement reuse in worker loop to reduce per-request SQL prep overhead.
+- Optionally add subdomain-aware matching strategy with explicit complexity budget and false-positive policy.
 
 ---
 
-## 29) Implementation Notes for Future Contributors
+## 4) RESPONSE HANDLING
 
-### 29.1 If You Add a New DB Field
+### 4.1 Decision Propagation from Rule Bit to Wire Behavior (`proxy/main.c`)
 
-Update all of:
+- The blocked/allowed decision is not abstract; it immediately selects concrete response branch:
+  - blocked -> send literal HTTP denial line and close lifecycle.
+  - allowed CONNECT -> send tunnel establishment line and relay bytes.
+  - allowed HTTP -> forward request, read upstream response, optionally transform into interception confirmation.
+- Internal decision reason: coupling decision and transport action in one function reduces hidden state transitions and makes behavior auditable.
 
-1. `schema.sql`
-2. `api/models.py`
-3. any raw SQL in:
-   - `api/routers/*.py`
-   - `api/threat_updater.py`
-   - `proxy/main.c`
-4. frontend models/usage if displayed.
+### 4.2 Allow Path Internals
 
-### 29.2 If You Add a New API Endpoint
+- **CONNECT allow**
+  - proxy sends `HTTP/1.1 200 Connection Established`,
+  - enters `handle_https` select loop,
+  - forwards bytes both ways until timeout/EOF/error.
+- **HTTP allow passthrough**
+  - sends reconstructed request to upstream,
+  - reads first response chunk for status/header inspection,
+  - forwards first and remaining chunks unless interception activated.
+- Edge case: response-size accounting begins after first forward branch and can miss exact total semantics when early exits occur.
 
-Recommended pattern:
+### 4.3 Block Path Internals
 
-1. router function in `api/routers/...`
-2. db session dependency using `get_db`
-3. response schema in `api/schemas.py` if needed
-4. frontend usage in specific component
-5. update this manual's reference atlas
+- On blocked host, proxy sends `HTTP/1.1 403 Forbidden` and logs blocked event with status 403.
+- Internal decision reason: explicit HTTP denial improves client-side interpretability compared to silent drop.
+- Edge case: because denial is generated locally, client cannot distinguish rule block from some classes of policy-based synthetic responses without additional response metadata.
 
-### 29.3 If You Change Crypto Behavior
+### 4.4 Modify Path (Interception) Mechanics
 
-Must coordinate:
+- Interception decision occurs after first upstream response chunk parse:
+  - inspect headers for content-disposition attachment or selected mime types.
+- If interception true:
+  - derive filename from header/path heuristics,
+  - stream body + remaining bytes through `intercept_and_vault` pipeline (`proxy/vault_helper.c`),
+  - send custom confirmation HTML to client instead of original file payload.
+- Internal decision reason: response replacement provides explicit UX feedback and confirms secure-isolation behavior.
+- Edge cases:
+  - false positives alter expected user download flow.
+  - false negatives let suspicious payload pass unchanged.
+  - interception success UX currently may outstate backend guarantees if vault insert/encryption partially fails.
 
-1. C++ binary behavior (`api/encryptor/main.cpp`)
-2. subprocess invocation and output parse (`api/routers/vault.py`)
-3. metadata assumptions in DB model (`api/models.py`)
-4. UX assumptions in `frontend/src/components/Vault.jsx`
+### 4.5 Cross-Layer Propagation of Response Outcome
+
+- Response branch writes event to `traffic_logs` with status and blocked/intercept marker.
+- API polling layer (`api/websockets_manager.py`) transforms rows into websocket events.
+- UI (`frontend/src/components/Dashboard.jsx`) reflects these outcomes in live stream and aggregate cards.
+- Internal decision reason: every wire response should become an auditable operational fact, not just ephemeral network behavior.
+
+### 4.6 Response-Handling Failure Paths
+
+- Upstream connect failure yields synthetic 500/502 responses depending branch.
+- Malformed upstream status line can keep default status assumptions.
+- Tunnel half-close or timeout can terminate active session abruptly.
+- SQL logging failure after response send causes observability gap: client saw decision, but analytics may miss event.
+
+### 4.7 Why This Strategy Was Chosen
+
+- It balances three priorities:
+  - deterministic network behavior,
+  - operator visibility,
+  - implementation maintainability in a C-centric hot path.
+- Immediate deny, controlled allow, and explicit modify branches form a minimal but comprehensible policy execution model suited to current architecture maturity.
 
 ---
 
-## 30) Executive Summary (for New Team Members)
+# PART 4: COMPLETE PROJECT TIMELINE
 
-NetShield is a layered, cross-language security system:
+This section reconstructs NetShield from Day 1 as an engineering story, based on observable file evolution across `Proxy server/`, `proxy/`, `api/`, `frontend/`, and `encrypty/`. Because repository history currently exposes only a single visible commit snapshot, the timeline below is derived from architectural layering, code style transitions, duplicated-but-divergent modules, and migration artifacts.
 
-- A **C proxy** receives traffic, enforces domain blocking, and logs outcomes.
-- A **Python FastAPI service** exposes control and telemetry APIs, runs threat sync, and bridges to native crypto tooling.
-- A **React frontend** provides an operator interface for real-time traffic visualization, threat operations, and secure vault workflows.
-- A **C++ OpenSSL engine** handles encryption/decryption and token signatures.
-- Shared **SQLite state** is the integration backbone.
+## Phase 1: Basic Proxy (Day 1 to early prototype)
 
-If you only remember five files, remember these:
+The project most likely starts as a pure network exercise: open a socket, accept connections, forward requests, and prove the proxy loop works under multiple clients. The strongest evidence is `Proxy server/proxyserver.c`, which carries classic first-generation proxy patterns: explicit `accept` loop, per-client threads (`pthread_create`), semaphore-based concurrency guard, and early HTTP error response helpers (`sendErrorMessage`).
 
-1. `proxy/main.c`
-2. `api/main.py`
-3. `api/websockets_manager.py`
-4. `api/routers/vault.py`
-5. `frontend/src/components/Dashboard.jsx`
+At this stage, the core implementation problem is not security policy. The immediate pain point is just making traffic flow reliably between client and upstream server while avoiding process crashes during bursts. That explains why `Proxy server/proxyserver.c` contains detailed socket setup (`setsockopt`, `bind`, `listen`, `accept`) and request forwarding in `handle_request(...)` long before the modern policy telemetry surface appears.
 
-These five alone reveal the majority of the system's behavior and philosophy.
+The first “win” in this phase is likely that GET traffic can be proxied successfully with a stable server loop. The first “breaks” are likely around socket lifetime and request completeness. You can see defensive workarounds in the old code: repeated `recv` until `\r\n\r\n` appears, forced `Connection: close`, and explicit HTTP version checks. These are all symptoms of debugging early hangs and malformed-forward issues.
+
+A likely wrong approach tried early is over-trusting a single `recv` call. In practice, HTTP headers often arrive fragmented. The legacy loop around lines that keep reading until header terminator in `Proxy server/proxyserver.c` strongly suggests this bug was encountered, reproduced, and then patched manually.
+
+Another wrong approach likely tried early is “thread per connection forever.” The same file shows high thread fan-out and semaphore controls (`MAX_CLIENTS`, `sem_t semaphore`) that imply the team hit pressure scenarios where unbounded or poorly managed concurrency created instability. The immediate fix was semaphore gating and simple bounds, not deep scheduler redesign.
+
+### What was implemented in Phase 1
+
+- Basic TCP proxy socket lifecycle in `Proxy server/proxyserver.c`.
+- Client thread handling with semaphores and mutexes.
+- Primitive request forwarding and response relay.
+- Basic HTTP status error responses for visible failures.
+
+### Why it was needed
+
+- Prove the transport foundation.
+- Validate that requests can be intercepted and forwarded through local gateway.
+- Create base on which filtering/observability could later be built.
+
+### What broke
+
+- Partial reads and header fragmentation.
+- Socket hangs due to keep-alive behavior.
+- Concurrency pressure with many clients.
+- Inconsistent behavior under malformed requests.
+
+### What was refactored
+
+- Added stronger request completeness checks.
+- Forced connection-close semantics.
+- Added thread/semaphore guardrails.
+- Began modular parser integration.
 
 ---
 
-## Part II: Extended Systems Textbook for NetShield
+## Phase 2: Add Parsing (from raw relay to structured request control)
 
-### Chapter 31: Thinking Like a Systems Engineer in This Codebase
+Once plain relay worked, the team needed request structure for deterministic behavior. That transition is visible through parser modules in both old and current tracks: `Proxy server/proxy_parse.c`, `Proxy server/proxy_parse.h`, and later `proxy/proxy_parse.c`, `proxy/proxy_parse.h`.
 
-When a new engineer first enters this repository, the most important mental shift is to stop reading it as one application and to begin reading it as a federation of cooperating runtimes. The proxy runtime has different constraints, failure modes, and trust boundaries than the API runtime, and the API runtime has different constraints than the frontend runtime. This distinction sounds obvious, but most onboarding mistakes in cross-language systems happen because developers unconsciously assume that all subsystems share the same abstraction level and the same risk profile.
+The key internal realization in this phase is that raw bytes are not enough if you need reliable host extraction, header mutation, and policy decisions. String slicing breaks quickly on edge cases. So the parser architecture creates `ParsedRequest` and `ParsedHeader` structures, converts wire text into fields, then reconstructs output via unparse functions.
 
-In this project, the C proxy in `proxy/main.c` is much closer to the operating system than the rest of the code. It allocates buffers, copies network bytes, opens sockets, and controls thread synchronization directly. It can fail because of memory mistakes, networking timeouts, DNS lookup failures, partial receive semantics, and race behavior in queueing logic. The FastAPI service in `api/main.py` and `api/routers/*.py` has a completely different shape. It mostly fails at schema boundaries, input validation, JSON parse assumptions, environment configuration mismatches, or long-running task behavior. The React frontend in `frontend/src/components/*.jsx` has yet another shape. It mostly fails because data contracts changed, asynchronous effects race with component lifecycle transitions, or users produce interactions the UI did not anticipate.
+This phase likely introduces a series of parser bugs:
 
-The most productive way to work in this repository is to always ask a three-part question for every feature and bug. You should ask where the feature originates, where it is transformed, and where it is observed. If the answer starts at the proxy, transforms in API persistence and background polling, and is observed in the dashboard, you now know that your debugging and design changes are cross-layer by default. If the answer starts in the vault component, transforms in API route orchestration, and relies on subprocess semantics in the C++ binary, you know immediately that you cannot fix it in frontend only. This discipline reduces wasted effort and dramatically improves review quality.
+- malformed header line handling (missing colon),
+- path normalization mistakes,
+- method gating problems,
+- memory lifecycle mistakes while replacing headers.
 
-A second key mindset is to separate architectural intent from implementation drift. The intent of NetShield is coherent. The implementation has drifted in places where schema contracts and naming conventions diverged. The right response is not to dismiss the design but to document and repair boundaries with explicit contracts. When reading `schema.sql`, `api/models.py`, `api/threat_updater.py`, and `proxy/main.c`, you can see that multiple iterations of the threat table shape coexist. This is a common state in evolving systems and it is exactly why serious teams formalize migration discipline. Understanding this now will help future contributors turn this project from a strong prototype into a stable platform.
+The files reveal one such important design compromise: parser strictness over compatibility. In `proxy/proxy_parse.c`, parse currently rejects non-GET methods. That is almost never a final product decision; it is typically an incremental stabilization strategy after trying to support too much too early. The team likely narrowed method support to regain deterministic behavior.
 
-### Chapter 32: Deep Domain Model and Contract Semantics
+A likely wrong approach here was trying to be overly permissive with request forms before contract clarity existed. The existence of explicit constraints (`MIN_REQ_LEN`, `MAX_REQ_LEN`, method checks, version checks, and absolute URI expectations) suggests that permissive handling produced unpredictable forwarding bugs, and the team intentionally tightened grammar.
 
-Every meaningful system has a hidden contract model behind its tables and APIs. In this repository the contract model can be explained in terms of event records, policy records, and asset records. Event records are traffic observations and decisions. Policy records are threat intelligence entries that determine whether a domain should be blocked. Asset records are encrypted file metadata associated with vault workflows. This conceptual split is the most useful one for future maintenance because it clarifies ownership and lifecycle.
+### What was implemented in Phase 2
 
-Event records are represented by `traffic_logs` in SQL and by `TrafficLog` in `api/models.py`. The contract intention is that every unit of traffic processed by the proxy eventually produces one record with enough context for analytics. That context currently includes domain, method, status code, request and response size, block state, and client address. In a mature production implementation, event contracts also include correlation identifiers, protocol version, latency metrics, decision reason classification, and stable serialization timestamps in UTC with explicit timezone metadata. Even though these are not fully implemented today, understanding this as the natural extension of the current model will guide high quality future development.
+- Structured request model (`ParsedRequest`, `ParsedHeader`).
+- Parser + unparser workflow.
+- Header set/get/remove utilities.
+- Request normalization hooks before forwarding.
 
-Policy records are represented by `threats`. The conceptual contract here is straightforward but operationally sensitive. Every policy record should declare what is blocked, why it is blocked, where it came from, when it became active, and whether it is currently active. The code intent is visible in `api/threat_updater.py` and `api/routers/threats.py`, while the enforcement reference is visible in `proxy/main.c:is_domain_blocked`. A serious edge case appears when field names differ between schema sources. If one component writes `category` and another reads `threat_category`, both modules can be locally correct and globally broken. This is exactly the kind of latent fault that only appears during integrated runtime, not during isolated route testing.
+### Why it was needed
 
-Asset records are represented by `vault_files` and `VaultFile` in ORM. Their conceptual role is to map encrypted file location and retrieval state to a logical record that API and frontend can reason about. In a vault subsystem, metadata quality is as important as encryption quality because policy controls such as one-time retrieval and expiry behavior operate at metadata layer. If metadata is incomplete or inconsistent, the crypto may still be mathematically correct while the security workflow becomes behaviorally weak. For that reason, future contributors should treat metadata fields as security-sensitive contract fields, not as incidental bookkeeping.
+- Enable reliable host/path extraction.
+- Support future rule matching.
+- Prevent brittle raw-string forwarding logic.
 
-### Chapter 33: Expanded Startup and Cold-Boot Behavior
+### What broke
 
-Cold boot is one of the most under-tested states in many repositories, and this project is no exception. The startup sequence has implicit assumptions that deserve explicit documentation because new engineers often run into them during first deployment. The API startup in `api/main.py` calls `init_db()` immediately at module import. This means schema initialization behavior is not delayed until first request. It executes before the app starts serving routes. That design choice is useful because it reduces first-request latency and ensures baseline structures are available early, but it also means startup can fail hard if database paths or mounted schema files are missing.
+- Parse failures on unusual but valid request shapes.
+- Header parse failures on malformed lines.
+- Potential incompatibility with non-GET methods.
+- Memory management sensitivity in dynamic header storage.
 
-The startup logic first checks for the DB file and attempts to create the parent directory if necessary. It then looks for schema SQL in `/app/schema.sql` and fallback relative paths. In containerized operation this is controlled by compose volume mount in `docker-compose.yml`. The critical edge case here is when the DB file already exists but has an older or partially incompatible schema. In that case `models.Base.metadata.create_all` will create missing ORM-known tables, but it will not automatically rewrite existing table column definitions. This can produce mixed-schema states that are functional for some flows and broken for others. A robust future direction is to adopt explicit schema migration tooling and run startup compatibility checks that fail with clear diagnostics.
+### What was refactored
 
-Proxy startup has a different risk profile. The proxy launches thread workers before beginning accept loop, and each worker opens a DB handle. If DB path is wrong, the code still starts in some branches but threat checks become effectively disabled because lookup calls cannot execute successfully. This creates a dangerous silent-degraded state where traffic may be allowed without intended policy enforcement. Production hardening should include mandatory startup validation that exits process if critical DB tables are absent. A strict failure is safer than silent policy bypass.
-
-Frontend startup is usually the easiest but it still has important edge behavior. In development, `frontend/vite.config.js` proxies `/api` calls to local API server. In deployed environments, this assumption may not hold, especially behind reverse proxies or tunneled hostnames. The dashboard websocket URL is assembled from current browser host and protocol, which is convenient but can fail in unusual gateway chains where websocket upgrade paths differ from HTTP route paths. Future hardening can include explicit environment-based API and websocket origin controls with fallback diagnostics shown in UI.
-
-### Chapter 34: Extended Traffic Lifecycle, Including Unhappy Paths
-
-The happy-path request lifecycle has already been described, but robust engineering requires equal focus on unhappy paths. In the proxy, request handling begins when a worker thread receives bytes from client socket. At this stage there are multiple failure possibilities before any policy decision occurs. A client can disconnect early, send malformed request data, send partial headers, or trigger timeout behavior. Each of these must be interpreted correctly to avoid leaking resources and to avoid incorrect logging.
-
-If a request begins with CONNECT, host extraction uses `sscanf` patterns and fallback parsing. Edge cases include host fields with unexpected spacing, missing ports, or appended protocol fragments not expected by parser. The current logic handles many common forms but not all malformed forms. In strict environments you might want to reject ambiguous host syntax early and log parser reason codes. This would produce clearer operational telemetry and reduce attack surface from parser confusion.
-
-If a request is non-CONNECT, parser behavior in `proxy_parse.c` constrains accepted method forms. The parser is oriented around GET semantics. An edge case appears when clients send absolute-form requests with uncommon structures or methods that include request bodies. The current forwarding path does not attempt full HTTP method/body model support. This means compatibility with certain clients and APIs will be limited. That limitation is acceptable in controlled scenarios but should be explicit in product documentation and test matrix.
-
-When remote connection fails, proxy returns errors such as 500 or 502 depending on branch. From a systems perspective it is important to distinguish policy deny from infrastructure failure. A blocked domain should be visible as explicit policy deny, while upstream failure should be visible as network issue. These distinctions influence dashboards, incident triage, and false-positive interpretation. A future analytics enhancement should include a decision_reason field separating threat_block, upstream_unreachable, parse_failure, interception_hold, and normal_allow.
-
-Another unhappy path occurs in interception flow. The proxy reads initial response chunk and inspects headers for content-disposition and MIME hints. If headers are split across packets in unusual ways, initial detection may miss intercept conditions. If binary payload detection fails, the response passes through normally. If detection succeeds but child process or curl command fails, current behavior may still return fallback page semantics that imply secure interception occurred. This can create trust gap unless child success is explicitly verified before user-facing confirmation. A hardened design should propagate child process exit status and include API response checks before declaring successful vault capture.
-
-### Chapter 35: Threat Intelligence Pipeline Under Operational Stress
-
-Threat ingestion logic in `api/threat_updater.py` uses straightforward HTTP fetch and line parsing from two public sources. This simplicity is excellent for readability and educational value, but operational stress introduces conditions that require additional safeguards. Source endpoints may be temporarily unavailable, may throttle clients, may return partial content, or may change format unexpectedly. In the current implementation, broad exceptions are caught and printed, and processing continues with whatever data is available. This behavior keeps the system running but can hide feed quality degradation unless metrics and alerts are layered on top.
-
-A production-grade ingestion design would persist a feed fetch audit record containing source URL, fetch timestamp, response code, content length, parse count, insert count, and checksum fingerprints. That design allows operators to detect sudden drops in imported domain counts that often signal source format changes or outages. In this repository there is a start toward telemetry via `threat_intel_stats`, which records last update time, last added count, and total domains. Extending this into per-source audit would be a natural next step.
-
-Domain normalization is another subtle edge case. Current code strips whitespace and checks comment markers. It also excludes obvious localhost forms. However, domain feeds can include uppercase forms, punycode representations, wildcard prefixes, trailing dots, or malformed labels. The check route in `api/routers/threats.py` includes a regex validator for user-provided domains. Similar normalization standards should be applied consistently during feed ingestion to reduce duplicate or unreachable policy entries.
-
-Concurrency stress is also relevant. The refresh endpoint guards against overlapping update runs with in-memory status lock semantics. This works per process instance, but in scaled multi-instance deployments this lock is not globally shared. If horizontal scaling is ever introduced, a distributed lock or DB-based refresh lease would be required. The current design is correct for single-instance operation and should be documented as such to avoid false assumptions.
-
-### Chapter 36: Vault Workflows, Edge Cases, and Security Correctness
-
-Vault features in this project are one of its strongest differentiators, but they also represent the highest sensitivity area because cryptographic and policy assumptions intersect. The personal upload flow accepts user file and password, writes temporary file, invokes native encryptor in encrypt mode, stores metadata, and deletes temporary cleartext input. This flow is conceptually sound and demonstrates separation between API orchestration and cryptographic implementation. Yet there are still critical edge cases to consider.
-
-The first edge case is parameter handling and password safety. Password values are passed as process arguments when calling the binary. On many systems process arguments can be observable by local administrators or diagnostic tools. For hardened deployment, secrets should flow through secure channels such as stdin, environment variables with strict controls, or IPC mechanisms designed for secret passing. The current approach is practical for prototype and educational contexts, but production hardening should address this explicitly.
-
-The second edge case is decrypt success semantics. The manual decrypt route parses JSON output and validates status, while share download route primarily relies on process return code and does not always parse detailed output equivalently. This asymmetry can permit inconsistent behavior under failure conditions, especially when binary main function returns success code despite internal error status payload. Harmonizing all decrypt code paths to require both non-error exit and explicit `"status":"success"` output would remove ambiguity.
-
-The third edge case is file lifecycle after response generation. Decrypted temp files can persist on disk if not cleaned. This can increase storage pressure and create residual sensitive artifacts. A robust model should use streaming decryption where possible, or immediate cleanup hooks after file response completion. FastAPI supports background tasks and middleware patterns that can help automate cleanup after response close.
-
-One-time retrieval semantics are implemented by marking `is_retrieved` before serving output. This is directionally correct for preventing repeated access, but race conditions can occur if two requests with same valid token arrive nearly simultaneously. In single-threaded low-load contexts this may be rare, but robust implementation should apply atomic DB update semantics or transaction constraints that guarantee only one retrieval can flip state from false to true.
-
-### Chapter 37: Frontend State Management Under Real-World Timing
-
-Frontend code in this project uses localized component state and side effects without global state frameworks. This is often the right choice for medium complexity interfaces because it avoids overengineering while keeping ownership obvious. `Dashboard.jsx` maintains stats, logs, chart data, loading state, and websocket status. The logic combines initial fetch and live stream updates, which is a classic hybrid model for real-time interfaces.
-
-A subtle timing edge case appears when websocket updates arrive before baseline HTTP fetch resolves. Depending on network timing, logs state could receive stream updates and then be overwritten by baseline response payload. In this repository the impact is modest, but in higher load scenarios you may lose early events in view. A robust pattern is to merge baseline and stream state carefully with sequence IDs. Since log IDs are monotonic from DB inserts, deduplication by ID is straightforward.
-
-Another edge case is chart refresh logic. On `update_stats`, the component triggers delayed chart fetch with timeout to absorb backend aggregation timing. This works but can issue overlapping fetches if updates are frequent. Debounce or in-flight request cancellation would improve efficiency. A future refinement can maintain a single scheduled chart refresh or use lightweight incremental aggregation from stream events on client side.
-
-`Threats.jsx` status polling every two seconds is simple and effective for current design. However, if backend is slow or network unstable, repeated polling can stack if responses are delayed. Adding request timeout and skip-if-inflight guard would make behavior more deterministic. You can also transition to websocket notifications for sync status in future if threat pipeline evolves into longer tasks.
-
-`Vault.jsx` includes dual mode interactions and modal password prompts. One edge case is token expiry calculation and timezone assumptions. The component appends `'Z'` to timestamps and compares browser local time against parsed UTC-based values. This is generally fine if backend emits UTC consistently, but mixed-format timestamps can produce false lock states. Standardizing all API timestamps to strict ISO8601 UTC with timezone marker avoids this class of bugs.
-
-### Chapter 38: Performance Engineering Narrative
-
-Performance in this architecture is multi-dimensional. Proxy throughput depends on socket handling and thread scheduling. API responsiveness depends on DB query efficiency and route logic shape. Frontend responsiveness depends on rendering strategy and frequency of state updates. The right performance strategy is never to optimize in one layer blindly. It is to measure where latency or throughput bottleneck actually lives and then optimize the correct boundary.
-
-In proxy layer, worker pool size and queue capacity are primary tuning knobs. The current constants (`NUM_THREADS`, `MAX_CONNECTIONS`) are static. In practical deployment they should be tied to CPU count and expected concurrency model. Too few threads can underutilize hardware. Too many can increase context switch overhead and memory pressure. A measured tuning approach should run synthetic load with mixed CONNECT and non-CONNECT traffic and observe queue depth, request completion latency, and failure ratios.
-
-In API layer, the websocket polling loop runs every second and performs full counts when new logs appear. As traffic volume grows, repeated full-table count can become expensive even with indexes. Improvement path includes incremental counters, materialized stats tables, or periodic batch aggregation. This is a common evolution path for telemetry systems and can be staged without changing frontend contract by preserving response shape.
-
-In frontend layer, rendering long tables and frequent chart updates can stress browser main thread. The dashboard currently caps logs to fifty entries in state, which is good for bounded rendering cost. If future requirements demand longer windows, table virtualization should be introduced. Chart updates can also be throttled under high event rates.
-
-### Chapter 39: Reliability and Fault Tolerance Engineering
-
-Reliability is not only about avoiding crashes. It is about graceful behavior under imperfect conditions. In this project reliability work should target deterministic behavior when dependencies fail. The main dependencies are database file availability, remote threat feeds, remote upstream servers for proxied traffic, and native binary execution for vault operations.
-
-For database reliability, startup checks should verify table presence and required columns before accepting traffic. If schema check fails, process should fail fast with actionable diagnostics. This prevents silent data corruption and partial functionality states that are difficult to detect.
-
-For threat feed reliability, ingestion should preserve previous known-good data on transient failures. Current code already does not wipe table on fetch failure, which is good. Future hardening can track staleness age and expose explicit warning in API status when feed has not updated within expected interval.
-
-For proxy upstream reliability, error responses should encode meaningful distinction between remote DNS failure, connect timeout, and parser failure. This distinction helps operators decide whether issue is policy, network, or code.
-
-For vault reliability, API should validate subprocess outputs robustly and include structured error categories. It should avoid returning success-like responses in ambiguous states. File cleanup routines should run in finally-like patterns wherever temporary files are created.
-
-### Chapter 40: Security Threat Model Expansion
-
-Security review in this repository should start with threat boundaries. The proxy receives untrusted network input. The API receives untrusted HTTP input and file uploads. The frontend executes in user browser and should not be treated as trusted enforcement layer. The encryptor binary executes native code and should be treated as privileged computation unit with strict interface assumptions.
-
-Input injection risks exist in multiple places. In proxy logging function, SQL statements are built with formatted strings. If untrusted fields contain quote characters, SQL injection or malformed inserts become possible. Prepared statements should replace string assembly for all DB writes and reads that include dynamic values.
-
-Shell command construction in interception flow is another serious boundary. Filename extraction from response headers enters command string assembly before execution via shell. Even with quoting attempts, shell parsing complexity can open command injection vectors. The safer pattern is to avoid shell entirely and execute command with fixed argument array, passing filename as data argument without shell interpretation.
-
-Authentication and authorization are currently minimal across management endpoints. In real environments, endpoints that modify threat policy or decrypt assets must require authenticated principal identity and role controls. Audit logging should include actor identity and action context.
-
-Secret management should be strengthened. Environment variable naming should be consistent. Secrets should not have insecure defaults in production. Local development defaults are acceptable if explicitly marked and blocked in non-development mode.
-
-### Chapter 41: Future Development Blueprint, Phase by Phase
-
-Future development can be organized into controlled phases that each produce measurable gains. The first phase should be contract stabilization. This phase unifies schema and model names, introduces migration files, and adds startup schema validator. At completion, every table and column used by proxy and API is formally versioned.
-
-The second phase should be security hardening. This phase replaces SQL string interpolation with prepared statements, removes shell command execution paths for dynamic data, introduces API auth and authorization, and standardizes secret configuration. At completion, the system can be considered safer for controlled deployment.
-
-The third phase should be reliability and observability uplift. This phase adds structured logs, correlation IDs, per-source threat ingestion metrics, and health endpoints. It also introduces cleanup guarantees for temporary decrypted files and robust subprocess status checks. At completion, operational support and incident diagnosis become significantly easier.
-
-The fourth phase should be scalability uplift. This phase moves from SQLite to server-grade database if needed, introduces event-driven telemetry pipeline instead of polling for high-throughput deployments, and expands proxy protocol support while preserving policy behavior.
-
-The fifth phase should be productization and developer experience. This phase includes automated tests, CI workflows, linting and static analysis across languages, architecture diagrams generated from code contracts, and contributor templates for new endpoints and data fields.
-
-### Chapter 42: Edge Cases Catalog for Maintainers
-
-Edge case one concerns schema drift over time. A developer may run with old DB file from previous branch while code expects new columns. The app can partially start and fail later in routes or proxy checks. A migration checksum mechanism and startup gate would catch this immediately.
-
-Edge case two concerns domain canonicalization. A domain can appear with uppercase letters, trailing dots, or punycode. Policy checks should normalize these forms consistently before lookup. Without normalization, duplicate entries and missed matches occur.
-
-Edge case three concerns long-lived websocket connections across frontend tab inactivity and browser sleep. Reconnection logic should handle stale sockets and network transitions gracefully. The current reconnect behavior is useful but can be refined with exponential backoff and visibility state awareness.
-
-Edge case four concerns concurrent retrieval of one-time share links. Two requests may pass validation before one updates retrieval state. Atomic update semantics are required to guarantee strict one-time behavior.
-
-Edge case five concerns intercepted payloads where header hints are absent but content is still sensitive. Current interception heuristics are header-based and may miss some payloads. Future development can include optional content signature checks and configurable interception policy sets.
-
-Edge case six concerns large file uploads and memory pressure. API currently reads uploaded files into memory before writing in certain paths. For very large files, streaming upload handling is more stable and reduces peak memory use.
-
-Edge case seven concerns timezone parsing differences in frontend and backend. Timestamp formatting consistency must be strict to avoid false expiration and chart bucketing anomalies.
-
-Edge case eight concerns DNS failures and retries in proxy remote connections. Without controlled retry strategy and reason logging, transient DNS faults can look like policy denials to operators.
-
-Edge case nine concerns partial packet headers in proxy interception detection. Assuming full headers in first receive can fail for fragmented responses. Header accumulation logic should be robust.
-
-Edge case ten concerns threat feed poisoning and malformed feed lines. Ingestion should validate domain tokens conservatively and optionally verify source integrity via signatures or pinned checksums if available.
-
-### Chapter 43: Comprehensive Refactoring Guidance
-
-Refactoring this project should be contract-first rather than style-first. Many teams begin by reorganizing folders or renaming files and only later discover behavioral contract mismatches remain unsolved. In NetShield, the first refactor target should be a unified data contract document generated from code and schema, followed by test cases that enforce contract.
-
-In proxy module, refactoring should focus on extracting explicit units for parsing, policy decision, forwarding, interception, and persistence. This allows isolated tests and easier reason-based logging. It also reduces coupling where one function currently performs too many responsibilities.
-
-In API module, refactoring should focus on standardizing data access patterns. Some routes use ORM while others use raw sqlite3. Choosing one primary pattern per bounded context improves maintainability. A practical compromise is to retain raw SQL only for specific high-performance or compatibility cases and document those exceptions.
-
-In frontend module, refactoring should focus on shared API client utilities, typed response normalization, and reusable hooks for polling and websocket patterns. This reduces repeated async boilerplate and improves consistency in error handling.
-
-In vault subsystem, refactoring should define a strict command interface contract for encryptor binary outputs and exit codes. API should treat command execution as protocol, not ad hoc subprocess call. This means versioned command modes, stable JSON schema, explicit error codes, and compatibility tests.
-
-### Chapter 44: Extended Code Reading Companion
-
-If you open `proxy/main.c`, read it in four passes. In pass one, only trace connection lifecycle from accept to close. In pass two, isolate policy checks and logging behavior. In pass three, isolate interception flow and child process behavior. In pass four, annotate every external side effect including DB writes, socket sends, and subprocess execution.
-
-If you open `api/routers/vault.py`, read it in three passes. In pass one, map each endpoint and required inputs. In pass two, map every filesystem operation and subprocess call. In pass three, map every failure branch and status code returned to caller. This method quickly reveals where consistency and cleanup improvements are needed.
-
-If you open `api/encryptor/main.cpp`, read it as two distinct subsystems. One subsystem is file cryptography and key derivation. The other subsystem is token signing and verification. Keeping these conceptual lanes separate prevents confusion because they share utility functions but solve different security problems.
-
-If you open `frontend/src/components/Dashboard.jsx`, read it as asynchronous state machine rather than static UI code. The component transitions through loading, connected, disconnected, and live-update modes. This framing helps you reason about race conditions and user-visible stale states.
-
-### Chapter 45: Long-Term Architectural Evolution
-
-In the long term, NetShield can evolve into a modular security platform with formal plugins for policy engines, feed sources, and vault providers. The current architecture already hints at this possibility because concerns are separated by runtime boundaries. A plugin-ready roadmap would define stable interfaces for policy check modules in proxy, feed ingestion modules in API, and retrieval policy modules in vault subsystem.
-
-A future event pipeline can replace DB polling with append-only event stream semantics. The proxy can emit structured events into queue or stream, API can consume and materialize aggregates, and frontend can subscribe through websocket gateway with richer filtering. This model improves scalability while preserving current operator experience.
-
-Policy model can evolve from domain-level blocking to richer context-aware decisions that include destination IP reputation, request method sensitivity, user identity context, and temporal anomaly scoring. This would require redesigned schema and decision APIs, but the foundational pattern already exists in this repository.
-
-Vault model can evolve into configurable retention and legal hold workflows where encrypted assets have policy-driven lifecycle controls. This is especially valuable if the system is used for malware analysis pipelines where payload provenance and chain-of-custody metadata are important.
-
-Frontend can evolve from tabbed dashboard into role-based control center with incident workflows, queued investigations, and policy diff previews. This evolution should remain contract-driven so that UI capabilities map cleanly to auditable API actions.
-
-### Closing Section of Part II
-
-This extended volume exists to make the project teachable at engineering depth, not merely demonstrable at demo depth. If you study the chapters above with the referenced files open side by side, you will understand not only what the system does today, but also how to evolve it safely. You will understand where abstractions are strong, where boundaries need reinforcement, and where edge cases hide behind happy-path behavior. That is the difference between reading code and owning a system.
+- Added stricter parser invariants and bounded lengths.
+- Added deterministic reconstruction pipeline.
+- Added explicit header canonicalization in request path.
 
 ---
 
-## Part III: Implementation Masterclass and Operational Handbook
+## Phase 3: Add Filtering (policy engine emergence)
 
-### Chapter 46: Contracts Before Code Changes
+After transport and parsing stabilized enough, the project likely shifts from “proxy utility” to “security gateway.” This is the phase where filtering appears, first conceptually as rule checks, then concretely as threat-table-driven enforcement.
 
-In mature engineering teams, the most expensive bug category is contract violation, not syntax error. A syntax error fails fast and visibly. A contract violation can survive tests and fail only under production shape traffic. In this repository, contract boundaries are explicit in five places. The first boundary is data schema in `schema.sql` and `api/models.py`. The second boundary is route response shape in `api/routers/*.py` and frontend components. The third boundary is subprocess protocol between `api/routers/vault.py` and `api/encryptor/main.cpp`. The fourth boundary is policy lookup behavior in `proxy/main.c` against threat table semantics. The fifth boundary is timestamp and timezone formatting between backend and UI.
+In modern code (`proxy/main.c`), filtering is embodied in `is_domain_blocked(...)` and in-rule branches inside `worker_thread(...)`. The deeper shift is architectural: rule state is no longer in process memory only; it is in shared SQLite and also managed by API routes.
 
-Before adding features, developers should write a short contract note that states what field names, value domains, and invariants are expected across all touched modules. For example, if a new threat source confidence field is introduced, that note should define storage type, nullable policy, default value behavior, API serialization representation, and frontend rendering expectations. Without this note, one layer may treat missing confidence as zero while another treats it as unknown, and operators may receive misleading visualizations. It is better to write one page of contract definition than to debug one week of inconsistent behavior.
+This is where the API layer starts becoming control plane. `api/threat_updater.py` introduces external intelligence feeds. `api/routers/threats.py` introduces manual additions, status, and refresh controls. Together, they establish dual-source policy evolution: automated ingestion + operator override.
 
-A practical process that works well in this codebase is contract-first pull requests. First PR introduces schema and model contracts with no behavioral changes. Second PR adapts writers. Third PR adapts readers. Fourth PR enables UI rendering. This staged approach makes reviews cleaner and allows rollback without full feature reversal. Even in small teams, this structure pays off because mixed language stacks amplify hidden coupling.
+The likely bug wave in this phase is schema and contract mismatch. Current evidence shows divergence between root `schema.sql` (e.g., `threat_category`, `date_added`) and active query expectations in proxy/API (`category`, `added_timestamp`, `is_active`). This type of drift almost always emerges during rapid feature iteration where migration discipline lags.
 
-### Chapter 47: Advanced Logging and Traceability Design
+A likely wrong approach attempted here was assuming “create table if missing” behavior would be enough to preserve contracts across components. In practice, additive table creation does not reconcile renamed columns or changed semantics. The project appears to have learned this the hard way, as reflected by mixed SQL styles and overlapping schema assumptions.
 
-The current codebase logs useful events but does not yet provide unified structured observability. In systems that cross C, Python, and JavaScript, traceability requires one shared event identity concept. A future enhancement should assign a request correlation ID at proxy ingress and carry that ID into traffic logs, API websocket payloads, and frontend visible records. This improves debugging because engineers can follow one event through all layers.
+### What was implemented in Phase 3
 
-In proxy layer, structured logging can be introduced by emitting JSON-like lines to stdout with fixed keys such as timestamp, request_id, host, method, decision, status_code, and error_reason. In API layer, route middleware can enrich logs with request path, latency, and user context when auth is introduced. In frontend layer, development mode can log state transitions keyed by request_id to detect race and rendering anomalies.
+- Runtime rule check in proxy (`is_domain_blocked`).
+- Threat feed ingestion pipeline (`api/threat_updater.py`).
+- Threat management endpoints (`api/routers/threats.py`).
+- Shared DB coupling between proxy and API for immediate enforcement.
 
-Another useful pattern is explicit audit streams for policy changes. When a domain is added manually via `api/routers/threats.py`, an audit record should include actor identity, old state, new state, source metadata, and reason text. This becomes critical once the project is used by more than one operator because policy updates become collaborative and potentially contentious.
+### Why it was needed
 
-### Chapter 48: Data Integrity and Idempotency
+- Move from passive relay to active policy enforcement.
+- Keep blocklist fresh via external threat intelligence.
+- Let operators inject urgent rules quickly.
 
-Idempotency is a foundational property in distributed and asynchronous systems. In NetShield, ingestion and metadata updates should be designed so repeated operations do not produce harmful duplicates. The updater already uses `INSERT OR IGNORE` patterns, which is a strong start. Similar principles should be applied to vault metadata writes and one-time state transitions.
+### What broke
 
-One-time retrieval flag updates should use atomic compare-and-set behavior at database layer. A safe pattern is an update statement that sets `is_retrieved = true` only where `id = ?` and `is_retrieved = false`, then checks affected row count. If row count is zero, retrieval should fail because another process already consumed it. This pattern eliminates races where two requests validate token and both proceed.
+- Schema drift between SQL files and runtime models.
+- Potential fail-open behavior when rule query contracts break.
+- Domain normalization gaps (subdomain, punycode, trailing-dot variants).
+- Lock/contention bursts during large feed syncs.
 
-In traffic logging, idempotency is harder because each network event is naturally unique. However, if retries or duplicated connection handling can occur under edge conditions, adding optional deduplication keys such as tuple of timestamp bucket, client endpoint, method, and host hash can help for offline analytics. This should be optional because strict dedupe in real-time path may hide true repeated attempts.
+### What was refactored
 
-### Chapter 49: Comprehensive Error Taxonomy
-
-A robust system should classify errors by domain rather than by ad hoc status messages. A recommended taxonomy for this project includes policy errors, parser errors, network errors, storage errors, crypto errors, and contract errors. Policy errors correspond to intentional denies, such as blocked domains. Parser errors correspond to malformed requests and unsupported protocol forms. Network errors correspond to DNS and connect failures. Storage errors correspond to DB unavailable, missing tables, and transaction failures. Crypto errors correspond to invalid password, authentication tag failures, and token signature mismatch. Contract errors correspond to serialization mismatches and missing expected fields between components.
-
-The reason this taxonomy matters is operational triage. If all failures appear as generic server errors, operators cannot prioritize corrective actions correctly. A parser error burst may indicate malformed traffic or attack probing. A storage error burst indicates infrastructure risk. A crypto error burst during vault downloads may indicate user credential mismatch or corruption. The system should expose reason classes in logs and optionally in API responses where safe.
-
-### Chapter 50: Schema Migration Strategy in Detail
-
-Schema migration should be explicit and versioned. A practical route for this repository is to create a migrations directory and a schema_version table. Every migration script should have monotonic numeric prefix and clear rollback notes. Startup should read schema_version and refuse to run when binary or code expects a newer version than DB has, unless auto-migration is configured.
-
-A migration discipline for this project should include preflight checks that confirm required indexes exist for frequently queried fields such as traffic timestamp and blocked flag. Since dashboard and polling rely on these patterns, missing indexes can cause performance cliffs that look like random slowdown.
-
-When changing threat table columns, migration scripts should preserve backward compatibility window. For example, if moving from `threat_category` to `category`, create target column, backfill from source, update writers and readers in phased deployment, and only then remove old column. Direct in-place rename assumptions often fail across mixed runtime versions.
-
-### Chapter 51: Memory Safety and C Layer Hardening
-
-C code in proxy is one of the strongest educational parts of this project because it exposes real systems concerns. It is also where memory and string safety must be treated rigorously. Buffer sizes and copy semantics should be audited for every path where untrusted input influences string operations. For example, `snprintf` use is safer than `sprintf`, but SQL string assembly still remains vulnerable to semantic injection even when buffer overflow is prevented.
-
-Where possible, use prepared statements for DB writes and avoid hand-built SQL strings. For parser structures, ensure clear ownership and lifecycle around allocations in `proxy_parse.c`. If parse fails mid-way, cleanup paths should release all allocated resources. Static analyzers and sanitizers should be integrated into build workflow. AddressSanitizer runs in development can catch hidden issues before they become runtime instability.
-
-Thread safety should also be reviewed with explicit lock boundaries. Queue and cache or other shared structures must avoid lock inversion patterns. Any future introduction of additional shared maps for policy caches should include lock-order documentation to prevent deadlocks.
-
-### Chapter 52: API Robustness and Validation Framework
-
-FastAPI routes currently perform direct logic and DB access in route functions. This is acceptable for medium scope, but as complexity grows, service-layer extraction improves testability. A good future architecture is route layer for validation and response mapping, service layer for business logic, and repository layer for storage operations. This pattern allows mocking at boundaries and keeps route handlers concise.
-
-Validation should standardize around shared utilities for domain normalization, token parsing, and timestamp handling. If different routes each implement their own normalization, subtle divergence appears over time. The domain regex in threats route is valuable, and equivalent normalization should be used in updater and potentially proxy checks for consistency.
-
-Error responses should become typed with machine-readable codes alongside human messages. This helps frontend provide context-sensitive messages and allows automation to react intelligently. For example, token-expired and token-invalid are both access errors but should not be treated identically by UI.
-
-### Chapter 53: Frontend UX Resilience and Operator Trust
-
-In security dashboards, operator trust is built on consistency and explainability. If numbers jump without context or statuses flicker unpredictably, users lose confidence in system accuracy. Frontend should therefore emphasize stable transitions, explicit loading states, and confidence cues tied to backend freshness.
-
-For dashboard, showing last websocket heartbeat and last data refresh time can reassure users that values are current. For threats panel, showing per-source fetch outcomes with timestamps helps operators understand whether current policy set is fresh or stale. For vault panel, explicit status labels for encryption success, token generation success, retrieval consumed, and expiry elapsed reduce ambiguity.
-
-Accessibility and readability also matter. A highly animated UI can look impressive but should not obscure state semantics. Provide clear text fallback for status colors and ensure critical security states are not color-only indicators.
-
-### Chapter 54: Cryptography Correctness and Practical Security
-
-The C++ crypto module demonstrates strong primitive choices, but practical security depends on surrounding workflow. Key derivation iterations are high, which is good for password hardening. Random salt and IV handling are present, and GCM authentication tag verification is implemented, which is essential. However, practical security also needs careful secret lifecycle handling and secure default operational posture.
-
-Secrets should be loaded from environment with strong defaults disabled in production. Master password values should not be static placeholders beyond local demo contexts. Token signature secret should be rotated according to operational policy. If secret rotation is introduced, token verification should support key versioning for transition windows.
-
-Another practical recommendation is to include authenticated metadata if certain file properties must be protected against substitution. AES-GCM supports additional authenticated data flows. If future design needs to bind file identifiers or policy claims to ciphertext integrity, this can be implemented.
-
-### Chapter 55: Threat Intelligence Quality Assurance
-
-Threat feeds vary in reliability and scope. Operational quality improves when ingestion pipeline scores source quality and tracks trend lines. Sudden source volume drops, repeated parse failures, or unusual duplicate ratios should produce warnings. Threat systems should treat feed health as first-class signal, not as background detail.
-
-A valuable enhancement is to store source-specific last successful update timestamps and parse counts. This enables UI to show whether one source is stale while others are current. Operators can then avoid false confidence from aggregate counts that hide partial source outages.
-
-Testing feed parser against canned fixture files is also important. If upstream format changes unexpectedly, fixture-based tests can fail early in CI. This protects runtime systems from silent breakage.
-
-### Chapter 56: Advanced Testing Architecture
-
-Testing in cross-language systems should be layered. Unit tests validate local behavior. Integration tests validate boundaries. End-to-end tests validate operator outcomes. For this repository, unit tests in Python should cover route-level behaviors and service utilities. C layer can use targeted functional tests for parser and decision logic with controlled input fixtures. Frontend tests should validate render and interaction flows with mocked API contracts.
-
-Integration tests should run composed services and verify key lifecycles such as blocked domain path, threat refresh propagation, and vault share consumption. End-to-end tests should run from browser perspective and assert user-visible outcomes. A failing integration test should point to contract mismatch, while failing unit test should point to local behavior regression.
-
-Performance tests should also be included. At minimum, establish baseline throughput and latency for proxy under mixed request types, API stats route under growing traffic logs, and websocket update delivery under burst conditions.
-
-### Chapter 57: Deployment Topologies and Environment Profiles
-
-Current deployment model is single compose stack, which is ideal for development and demos. For staging and production-like setups, profile-based configuration is necessary. Development profile can enable autoreload and permissive settings. Staging profile should enable stricter secrets and stability settings. Production profile should enable strict auth, hardened CORS, and detailed observability.
-
-When deploying behind external reverse proxies, websocket route forwarding and timeout tuning should be verified. Some reverse proxies need explicit upgrade headers and idle timeout adjustments for stable websocket behavior.
-
-Persistent volume management should include backup and restore strategy for DB and vault storage. If one-time links are operationally important, metadata backup consistency with encrypted file storage must be maintained to avoid orphaned records or files.
-
-### Chapter 58: Incident Response Playbook Concepts
-
-An incident response model for this project should define triage pathways for three major incident classes. The first class is policy bypass incidents where blocked domains were unexpectedly allowed. The second class is data integrity incidents where analytics counters disagree with raw logs. The third class is vault incidents where encrypted assets cannot be retrieved or were retrieved unexpectedly.
-
-For policy bypass, first check threat table state and column contracts, then check proxy lookup query behavior, then inspect runtime logs for DB open errors. For data integrity, compare direct DB counts with API route outputs and websocket payload deltas. For vault incidents, verify token validity, retrieval flags, decrypt output statuses, and file presence in storage paths.
-
-Incident records should preserve exact build version and schema version. Without this, postmortem analysis is often inconclusive in evolving codebases.
-
-### Chapter 59: Documentation as a Living System
-
-This manual should be treated as a maintained subsystem, not static prose. Every significant contract change should update reference sections in this document. The fastest way for documentation to become untrusted is to lag behind implementation behavior. Therefore future PR templates should include a check asking whether this manual needs update for changed behavior.
-
-A practical convention is to embed short "reference anchors" in code comments that map to manual chapter numbers for complex logic areas. For example, interception logic in `proxy/main.c` can include a comment pointing to manual chapter describing security and failure behavior. This helps future readers bridge code and rationale quickly.
-
-### Chapter 60: Concluding Perspective for Future Builders
-
-NetShield already demonstrates rare breadth for one repository. It unifies systems programming, backend API design, frontend telemetry UX, and native cryptographic workflows in a single coherent architecture. That breadth is valuable, but long-term excellence comes from disciplined contract management, security hardening, testing depth, and operational clarity.
-
-If you continue this project, do not lose the educational clarity that makes it approachable today. Instead, build rigor around the existing strengths. Preserve clear module ownership. Keep cross-language contracts explicit. Expand edge-case handling deliberately. Add observability before complexity. Build trust through deterministic behavior.
-
-When done correctly, this repository can evolve from a strong project into a reusable security platform and teaching benchmark for full-stack systems engineering.
-
-
-
-
-Your task is to fully analyze and explain this entire project. Do NOT give a shallow summary — I need a structured, detailed breakdown covering architecture, data flow, and design decisions.
-
-
-
-Follow this exact structure:
-
-
+- Added prepared statement lookup in proxy.
+- Added batched feed ingestion (`commit_batch`) in updater.
+- Added refresh/status/recent visibility endpoints.
+- Added active-state semantics in threat records (at least in code path).
 
 ---
 
+## Phase 4: Optimization and Hardening (concurrency, reliability, live operations)
 
+With filtering in place, the next pressure point is performance and operator responsiveness. This phase corresponds to the transition from legacy `Proxy server/proxyserver.c` style to current `proxy/main.c` style.
 
-## 1. Project Overview (High-Level)
+The biggest structural refactor is moving from straightforward per-client threading toward queue + worker pool + semaphore layering. In `proxy/main.c`, the client queue (`client_queue`) decouples accept from execution. Worker threads (`NUM_THREADS`) reduce creation overhead. `worker_sem` adds active-load boundary control.
 
-- What problem does this project solve?
+This phase also introduces live operational telemetry hooks. `system_stats.active_workers` gets updated periodically from proxy loop. That means performance optimization is no longer blind: load becomes visible to dashboard via API aggregation.
 
-- Why would someone build this system?
+Another optimization path is in API observability: `api/websockets_manager.py` performs incremental polling with `last_seen_id` instead of brute-force full refresh. This is a deliberate middle path between heavy polling and full event-broker infrastructure.
 
-- What are the core objectives and use-cases?
+Likely bugs faced here:
 
-- Who are the intended users (if applicable)?
+- race conditions around queue and log writes,
+- DB busy/locking issues under concurrent writes,
+- websocket update lag or inconsistent state windows,
+- load-related behavior differences between local and composed runtime.
 
+Likely debugging process:
 
+1. reproduce under synthetic request bursts,
+2. inspect lock contention and error logs,
+3. add mutex around logging (`log_mutex`) and DB busy timeout,
+4. add worker activity telemetry to observe saturation behavior,
+5. tune queue and thread constants empirically.
 
----
+A likely wrong approach tried in this phase was relying only on one concurrency mechanism (just threads, or just queue) before introducing both queue and semaphore controls. The current dual approach suggests earlier single-mechanism behavior proved insufficient under stress.
 
+### What was implemented in Phase 4
 
+- Worker-queue proxy execution model (`proxy/main.c`).
+- Socket timeout hardening.
+- DB lock hardening (`sqlite3_busy_timeout`, `log_mutex`).
+- Active worker telemetry in `system_stats`.
+- Incremental websocket broadcast model in `api/websockets_manager.py`.
 
-## 2. Tech Stack Identification
+### Why it was needed
 
-Scan the entire repository and list:
+- Avoid collapse under moderate/high concurrent traffic.
+- Keep UI responsive with near-real-time updates.
+- Improve operational diagnosis under load.
 
-- Programming languages used
+### What broke
 
-- Frameworks/libraries
+- Write contention and SQL errors.
+- occasional telemetry lag/skew.
+- branch-specific timeouts in tunnel and passthrough paths.
 
-- Tools and external dependencies
+### What was refactored
 
-- Protocols (HTTP, TCP, etc.)
-
-- Any system-level concepts (multithreading, IPC, etc.)
-
-
-
-For each item:
-
-- Explain WHY it is used in this project (not just what it is)
-
-
-
----
-
-
-
-## 3. System Architecture (VERY IMPORTANT)
-
-- Break the system into major components/modules
-
-- Explain responsibility of each module
-
-- Describe how modules interact with each other
-
-- Identify entry points (main function, server start, etc.)
-
-
-
-If possible:
-
-- Explain architecture in layers (e.g., client → server → processing → storage)
-
-
+- Introduced explicit queue primitives and condition signaling.
+- Added stronger timeout strategy.
+- Added periodic load metrics.
+- Established REST + websocket hybrid state model.
 
 ---
 
+## Phase 5: Logging, Scaling Direction, and Platform Convergence
 
+After enforcement and optimization, the project evolves into a platform shape: not only block/allow, but also persist, visualize, secure artifacts, and control via authenticated UI.
 
-## 4. Folder & Codebase Structure
+This is where major subsystems converge:
 
-- Walk through the folder structure
+- persistence contracts in `schema.sql`, `api/models.py`, `proxy/main.c`,
+- analytics routes in `api/routers/traffic.py`,
+- live pipeline in `api/websockets_manager.py`,
+- threat control in `api/routers/threats.py`,
+- vault workflows in `api/routers/vault.py`,
+- frontend operator flows in `frontend/src/components/*`.
 
-- Explain purpose of each important directory/file
+The vault story itself shows evolution from experimental encryption (`encrypty/src/app/encryptDecrypt/Cryption.cpp`, simple byte-shift model) to production-grade cryptography in `api/encryptor/main.cpp` and `proxy/encryptor/main.cpp` (AES-GCM, PBKDF2, HMAC token signing/verification). This is a significant design maturation and likely came from discovering that “toy encryption demos” are not acceptable for real secure storage workflows.
 
-- Identify “critical files” that drive the system
+Likely bugs and wrong turns in this phase:
 
+- assuming simple encryption transformation was sufficient before authenticated encryption requirements were understood,
+- subprocess contract drift (JSON output expectations, return code interpretation),
+- file-lifecycle races (download, retrieve flag, cleanup windows),
+- schema divergence between legacy and current vault column naming (`encrypted_filename` in root schema vs `encrypted_path` in runtime model paths).
 
+Likely debugging process:
 
----
+1. verify encryption/decryption correctness with controlled test files,
+2. detect corruption/auth failures and move to AEAD semantics,
+3. standardize encryptor CLI modes (`encrypt`, `decrypt`, `sign_token`, `verify_token`),
+4. align API route behavior with binary outputs,
+5. add explicit cleanup/background tasks in API startup routines.
 
+### What was implemented in Phase 5
 
+- End-to-end logging and analytics exposure.
+- Dashboard live operations and charting.
+- Threat lifecycle management with stats/recent/status.
+- Vault upload/share/download/decrypt workflows.
+- Native crypto integration and tokenized links.
+- Auth-gated frontend control shell.
 
-## 5. End-to-End Data Flow (CRITICAL)
+### Why it was needed
 
-Explain step-by-step:
+- Turn proxy into operational product, not just networking demo.
+- Provide evidence trail and operator confidence loop.
+- Securely handle sensitive payload lifecycle.
 
+### What broke
 
+- cross-language schema contracts drifted.
+- subprocess and DB contracts required iterative tightening.
+- scaling ceilings appeared around SQLite and sequential polling paths.
 
-- When a request/input enters the system:
+### What was refactored
 
-  1. Where does it enter?
-
-  2. Which files/functions handle it first?
-
-  3. How does data move across modules?
-
-  4. Where is transformation happening?
-
-  5. Where is output generated?
-
-
-
-- Trace a COMPLETE lifecycle of data through the system
-
-
-
----
-
-
-
-## 6. Core Logic & Key Implementations
-
-- Identify most important algorithms / logic
-
-- Explain how they work (step-by-step)
-
-- Highlight any optimizations (multithreading, caching, etc.)
-
-
-
----
-
-
-
-## 7. Design Decisions & Tradeoffs
-
-- Why this approach was chosen over alternatives
-
-- Any constraints (performance, security, memory, etc.)
-
-- Trade-offs made in implementation
-
-
+- introduced stronger crypto primitives and token semantics.
+- moved from ad hoc behavior to modular router-based API layout.
+- integrated auth dependencies for sensitive endpoints.
+- added background operational tasks for cleanup and live stream behavior.
 
 ---
 
+## Phase 6: Current State and Near-Future Refactor Arc
 
+The current system is the result of layered incremental learning, not a single greenfield blueprint. It now has clear strengths: deterministic ingress control, shared policy plane, live telemetry, and secure artifact flows. It also carries accumulated technical debt from speed-focused iteration.
 
-## 8. Strengths of the Project
+The next refactor arc is visible directly from current friction points:
 
-- What makes this project technically strong?
+- formal migration governance to eliminate schema drift,
+- parser capability expansion beyond current strict method/form assumptions,
+- stronger rule canonicalization (IDN/punycode/subdomain policies),
+- improved fail-safe posture on DB/query errors (explicit deny/fallback policy),
+- optional event bus or write-queue architecture once throughput needs exceed SQLite comfort zone.
 
-- What would impress a recruiter or engineer?
-
-
-
----
-
-
-
-## 9. Weaknesses / Possible Improvements
-
-- What can be improved?
-
-- Missing features, scalability issues, etc.
-
-
+This final phase has not fully happened yet, but the code already points to it. The trajectory from `Proxy server/proxyserver.c` to `proxy/main.c`, from `encrypty` toy encryption to OpenSSL AEAD binaries, and from static relay to full API/UI control plane confirms a consistent pattern: start simple, hit real constraints, harden iteratively, and keep moving system boundaries toward operational clarity.
 
 ---
 
+## Timeline Summary (Story in One Line per Phase)
 
-
-## 10. Resume-Ready Bullet Points
-
-Convert this entire project into 3–4 strong, ATS-friendly resume bullet points:
-
-- Focus on impact + technical depth + keywords
-
-
+- **Phase 1:** Build a working proxy loop and survive first concurrency failures (`Proxy server/proxyserver.c`).
+- **Phase 2:** Introduce structured parsing after raw-byte forwarding proved brittle (`proxy_parse` modules).
+- **Phase 3:** Add rule enforcement and intelligence-fed filtering (`proxy/main.c`, `api/threat_updater.py`, `api/routers/threats.py`).
+- **Phase 4:** Re-architect for bounded concurrency and live telemetry under load (`proxy/main.c`, `api/websockets_manager.py`).
+- **Phase 5:** Converge into a security platform with analytics, auth, and vault cryptography (`api/*`, `frontend/*`, `api/encryptor/main.cpp`).
 
 ---
 
+## Part 4 Extended: Deeper Episode-by-Episode Reconstruction
 
+The six-phase model above captures the structural arc, but the real development story is more granular. The following subsection expands each phase into likely engineering episodes, with attention to what was tried first, why it failed, and what internal decisions changed as a result.
 
-IMPORTANT INSTRUCTIONS:
+## Phase 1A: “Make It Relay” Episode
 
-- Be specific. Refer to actual files/functions wherever possible.
+The earliest work likely feels deceptively simple: build a proxy that receives bytes and forwards them to a remote host. In practice, this is where the first hidden complexity appears. The initial target is likely one browser, one tab, one URL, and one happy-path GET request. `Proxy server/proxyserver.c` reflects this beginning with direct request handling, explicit forwarding, and ad hoc buffer management.
 
-- Do NOT give generic explanations.
+The first success is probably seeing a browser load through proxy at all. The first failure immediately after that is likely non-deterministic behavior between repeated requests: one request works, the next hangs, and a third partially loads. This is the classic symptom of HTTP connection semantics being misunderstood in early proxy code.
 
-- Think like someone reverse-engineering the system.
+The team likely tried to treat HTTP as line-based text that always arrives in one chunk. That approach breaks when headers are fragmented over TCP segments. The old code’s repeated `recv` until `\r\n\r\n` suggests this became an early debugging milestone. They likely printed raw buffer dumps, compared working and broken requests, then realized “request completeness” is not equivalent to “first read returned data.”
 
-- If something is unclear, infer logically from code patterns.
+### Likely bug diary for this episode
 
-- Prioritize clarity and depth over brevity.
+- Browser hangs after first successful response because server keeps connection alive.
+- Incomplete headers when request split over multiple packets.
+- Socket close order causes intermittent broken pipes.
+- Incorrect assumptions about request shape consistency across clients.
 
+### Why this mattered for later phases
 
+This episode forced a key mental shift: the proxy is a stream processor, not a line parser. That shift laid the groundwork for parser modularization and explicit lifecycle control later.
 
 ---
 
-1. Project Overview (High-Level)
-What problem does this project solve?
-It provides a “gateway” that (a) blocks requests to known malicious domains using a live SQLite-backed threat feed and (b) streams traffic analytics to a browser UI in near real time via WebSockets. It also includes a secure encrypted “vault” workflow for storing and one-time downloading intercepted or user-uploaded files.
-Why would someone build this system?
-To combine lightweight network enforcement (a C TCP proxy) with operational visibility (FastAPI + WebSocket streaming + React dashboard), plus an encrypted storage/sharing mechanism (C++ AES-256-GCM engine exposed through the API).
-What are the core objectives and use-cases?
-Real-time traffic monitoring (api/routers/traffic.py + api/websockets_manager.py).
-Domain-based blocking using threat intelligence (api/threat_updater.py populates SQLite; proxy/main.c checks threats during requests).
-Secure vault encryption/decryption and share links (api/routers/vault.py shells out to api/encryptor/main.cpp).
-Optional “MITM-style” interception of downloadable/binary responses that are routed into the vault.
-Who are the intended users (if applicable)?
-Someone running this as a local/security lab gateway: operators who want a dashboard for blocked/allowed traffic and a secure encrypted “vault” for payloads.
-2. Tech Stack Identification
-Python + FastAPI (api/main.py, api/routers/*.py)
-Why: REST endpoints and a WebSocket endpoint (@router.websocket("/live")) for delivering traffic logs and stats to the frontend.
-WebSockets (api/websockets_manager.py, websockets dependency)
-Why: the dashboard needs push-based updates for new traffic_logs rows without repeated polling from the browser.
-SQLAlchemy + SQLite (api/database.py, api/models.py, schema.sql)
-Why: shared persistence between the C proxy and the API via a shared mounted SQLite file (docker-compose.yml mounts netshield-data:/data and uses DB_PATH=/data/netshield.db).
-Pydantic (api/schemas.py)
-Why: serializable response models for traffic logs (not heavily used for vault).
-Requests (api/threat_updater.py)
-Why: fetches external blocklists (StevenBlack hosts + URLHaus hostfile) and writes them into SQLite.
-React + Vite + JSX (frontend/src/*, frontend/vite.config.js)
-Why: the UI renders a live dashboard and provides UX for threat refresh/checking and the encrypted vault.
-Recharts + framer-motion + lucide-react (frontend/package.json)
-Why: charting (24-hour aggregation), animated UI, and iconography.
-C + pthreads + sockets + select (proxy/main.c)
-Why: the enforcement layer must be a fast TCP proxy; it uses a worker thread pool (NUM_THREADS=20) and multiplexing (select) for CONNECT tunnels.
-SQLite C API (proxy/main.c uses sqlite3_*)
-Why: the proxy needs to synchronously check threat membership and write traffic_logs rows.
-C++ + OpenSSL (api/encryptor/main.cpp)
-Why: production vault crypto (AES-256-GCM + PBKDF2 key derivation + HMAC-SHA256 token signing/verification).
-Protocols / system concepts
-HTTP/HTTPS (proxy parses GET-style absolute-form request lines and CONNECT tunneling).
-WebSocket (FastAPI websocket endpoint + browser WS client).
-TCP sockets (proxy server accept/connect/relay).
-Multithreading (C proxy worker pool).
-IPC via fork() + pipe() (proxy interception uses a child sh -c curl ... subprocess).
-3. System Architecture (VERY IMPORTANT)
-Major components/modules
-Enforcement / traffic interception: proxy/main.c
-Responsibilities: accept client TCP connections, parse requests, query threats table, enforce blocking, log to traffic_logs, and optionally intercept binary/attachment responses into the vault by calling the API.
-Backend API: api/main.py + api/routers/*
-Responsibilities: expose traffic analytics endpoints, expose threats management endpoints, and expose vault encryption/decryption endpoints.
-WebSocket broadcasting loop: api/websockets_manager.py
-Responsibilities: background polling of SQLite for new traffic_logs and broadcasting new_log + update_stats messages.
-Threat feed ingestion: api/threat_updater.py
-Responsibilities: download threat source lists and insert domains into SQLite threats.
-Crypto engine: api/encryptor/main.cpp (compiled binary in the container)
-Responsibilities: AES-256-GCM encryption/decryption and HMAC-signed token generation/verification.
-Frontend UI: frontend/src/main.jsx, frontend/src/App.jsx, and components
-Responsibilities: fetch baseline dashboard data, connect WebSocket for live updates, render threats/vault pages, and upload/download encrypted content.
-How modules interact
-Shared storage: docker-compose.yml mounts the same SQLite file into both proxy and api containers using netshield-data:/data and DB_PATH.
-Traffic flow coupling:
-proxy/main.c writes traffic_logs.
-api/websockets_manager.py polls traffic_logs and broadcasts updates.
-frontend/src/components/Dashboard.jsx consumes WebSocket messages and renders a rolling table + refreshes the 24-hour chart using GET /api/traffic/chart.
-Threat flow coupling:
-frontend/src/components/Threats.jsx triggers POST /api/threats/refresh.
-api/threats.py runs api/threat_updater.py:update_threats() to insert into threats.
-Subsequent requests processed by proxy/main.c:is_domain_blocked() consult the updated threats.
-Vault flow coupling:
-frontend/src/components/Vault.jsx uploads to POST /api/vault/upload or POST /api/vault/share/generate, and downloads via POST /api/vault/decrypt or GET /api/vault/share/download/{token}.
-proxy/main.c “intercepts” certain responses and calls the same api endpoint (/api/vault/share/generate) via curl inside a forked child.
-Entry points
-Proxy: proxy/main.c:main() binds PROXY_PORT (default 8888) and starts the accept loop + worker pool.
-API: api/Dockerfile runs uvicorn main:app; the FastAPI app is created in api/main.py.
-API initialization: api/main.py:init_db() optionally executes /app/schema.sql, then calls models.Base.metadata.create_all(...).
-WebSocket background task: api/main.py startup event runs asyncio.create_task(poll_database_for_updates()).
-Vault crypto entry: api/encryptor/main.cpp:main() multiplexes modes (encrypt, decrypt, sign_token, verify_token).
-Frontend: frontend/src/main.jsx renders frontend/src/App.jsx.
-4. Folder & Codebase Structure
-Top-level orchestration
-docker-compose.yml
-Builds and wires proxy, api, and frontend, shares volumes (netshield-data, vault-data), and mounts schema.sql into the API container.
-Makefile
-Wraps docker-compose build/up/down/reset.
-schema.sql
-Defines SQLite tables (traffic_logs, threats, vault_files, system_stats).
-Backend (api/)
-api/main.py
-FastAPI app creation + init_db() + startup task for websocket polling.
-api/database.py
-SQLAlchemy engine/session configuration for SQLite with check_same_thread=False.
-api/models.py
-ORM models for TrafficLog, SystemStat, Threat, ThreatIntelligenceStat, VaultFile.
-api/websockets_manager.py
-ConnectionManager and poll_database_for_updates() which polls new traffic_logs rows.
-api/threat_updater.py
-update_threats() fetches remote lists and inserts into SQLite.
-api/routers/
-traffic.py: /api/traffic/logs, /api/traffic/stats, /api/traffic/chart, websocket /api/traffic/live.
-threats.py: /api/threats/refresh, /status, /stats, /recent, /check, /add.
-vault.py: /api/vault/upload, /share/generate, /share/download/{token}, /files, /decrypt.
-api/encryptor/
-main.cpp: AES-GCM + PBKDF2 + HMAC token engine.
-Makefile: builds the encryptor binary inside the API container.
-Enforcement layer (proxy/)
-proxy/main.c
-Thread pool, request handling, threat checks, traffic logging, and optional interception to vault share generation.
-proxy/proxy_parse.c + proxy/proxy_parse.h
-HTTP request parsing/unparsing utilities used by the proxy for GET request forwarding.
-proxy/Dockerfile, proxy/Makefile
-Alpine build and compile linking against libsqlite3.
-Frontend (frontend/)
-frontend/vite.config.js
-Dev server proxying /api to the backend and WebSocket forwarding.
-frontend/src/
-main.jsx: bootstraps React.
-App.jsx: renders tabs (dashboard/threats/vault).
-components/Dashboard.jsx: baseline fetch + websocket subscription.
-components/Threats.jsx: threat refresh/check/add UI.
-components/Vault.jsx: encryption upload and one-time download workflow.
-Additional projects included in repo
-encrypty/
-Standalone C++ demo: uses a fork/queue model (ProcessManagement) and a simple file “encrypt/decrypt” (byte shift) driven by .env key; not the production vault crypto.
-Proxy server/
-Alternate C proxy with LRU caching (GET-only). It is not the main containerized proxy used by docker-compose.yml.
-5. End-to-End Data Flow (CRITICAL)
-When a request/input enters the system
-Where does it enter?
-Network traffic enters via the C proxy container port PROXY_PORT (default 8888) defined in docker-compose.yml and implemented in proxy/main.c:main().
-Which files/functions handle it first?
-proxy/main.c:main() sets up the accept loop and enqueues accepted sockets.
-proxy/main.c:worker_thread() dequeues a client socket and reads the request bytes.
-How does data move across modules?
-Proxy consults SQLite threats (same DB file shared with API).
-Proxy writes an analytics row into SQLite traffic_logs.
-API reads new rows via api/websockets_manager.py:poll_database_for_updates() and broadcasts websocket payloads.
-Frontend consumes websocket payloads in frontend/src/components/Dashboard.jsx.
-Where is transformation happening?
-Proxy transforms network inputs into DB rows (proxy/main.c:log_to_db()), including mapping blocked/enforced decisions to the blocked column.
-API transforms ORM model objects into JSON payloads for websocket messages (api/websockets_manager.py:poll_database_for_updates() builds log_dict).
-Frontend transforms timestamps to local display in the table render (new Date(log.timestamp...) in Dashboard.jsx).
-Where is output generated?
-DB output: traffic_logs rows via INSERT INTO traffic_logs ... in proxy/main.c:log_to_db().
-UI output: live table updates from websocket messages; chart output from GET /api/traffic/chart aggregation.
-Complete lifecycle trace (traffic analytics)
-Browser loads Dashboard.jsx:
-Fetches baseline analytics in parallel:
-fetch('/api/traffic/stats')
-fetch('/api/traffic/logs?limit=50')
-fetch('/api/traffic/chart')
-Connects WebSocket to /api/traffic/live.
-A client makes a request to the proxy:
-proxy/main.c:worker_thread() reads from the socket.
-If it sees CONNECT, it extracts host and checks is_domain_blocked(db, host):
-If blocked: sends HTTP/1.1 403 Forbidden to the client and logs blocked=1.
-If allowed: connects to remote server and relays bytes; logs blocked=0.
-If it’s a non-CONNECT request, it parses the request via ParsedRequest_parse() (GET-only) and checks is_domain_blocked(db, req->host):
-If blocked: sends 403 and logs blocked=1.
-If allowed: forwards the request and reads the response; then inspects response headers for interception triggers.
-Proxy writes analytics:
-proxy/main.c:log_to_db() inserts a row into SQLite traffic_logs with fields like domain, method, status_code, request_size, response_size, blocked, client_ip.
-API websocket broadcaster detects new logs:
-api/websockets_manager.py:poll_database_for_updates() runs in a loop:
-Queries traffic_logs where id > last_seen_id.
-For each row, creates log_dict and broadcasts {"type":"new_log","data":...}.
-Then recomputes counts and broadcasts {"type":"update_stats","data":...}.
-Browser UI updates:
-On new_log, Dashboard.jsx prepends the new record and truncates to the latest 50 entries.
-On update_stats, it updates the stat counters and triggers a delayed GET /api/traffic/chart to refresh hourly aggregation.
-6. Core Logic & Key Implementations
-Threat blocking logic (domain → block decision)
-Implemented in proxy/main.c:is_domain_blocked(sqlite3 *db, const char *domain)
-It strips a leading www. when checking subdomain variants.
-It executes a prepared statement:
-SELECT id FROM threats WHERE (domain = ? OR domain = ?) AND is_active = 1 ...
-Returns 1 (blocked) if a match exists; otherwise 0.
-Traffic logging (what gets recorded)
-Implemented in proxy/main.c:log_to_db(...)
-Builds and runs an INSERT INTO traffic_logs ... string via snprintf.
-Writes blocked plus client_ip, timestamp via CURRENT_TIMESTAMP.
-Concurrency + server behavior
-proxy/main.c uses:
-A bounded socket queue with pthread_mutex_t + pthread_cond_t.
-A fixed worker pool (NUM_THREADS=20).
-For HTTPS relaying, handle_https() uses select() to forward between client and remote sockets.
-HTTP parsing and forwarding
-Non-CONNECT requests use the included parser:
-proxy_parse.c provides ParsedRequest_parse(), ParsedRequest_unparse(), and header manipulation helpers.
-proxy/main.c explicitly handles GET requests (parser rejects other methods).
-Response interception → vault share generation (MITM-style vaulting)
-In proxy/main.c, after receiving a remote response:
-It parses response headers from the initial recv() buffer.
-Sets should_intercept if:
-Content-Disposition includes attachment, and extracts filename=... into intercept_filename, OR
-Content-Type indicates binary downloads (application/octet-stream, application/x-msdownload, application/zip).
-If intercepting:
-Uses fork() + pipe() to stream the intercepted response body into a child subprocess that runs:
-curl -X POST http://api:8000/api/vault/share/generate -F 'file=@-;filename="<intercept_filename>"' -F 'expiry_hours=24'
-Sends a fallback HTML page to the client indicating vault interception.
-Cryptography: AES-256-GCM + PBKDF2 key derivation
-Implemented in api/encryptor/main.cpp
-do_encrypt(istream& in, ostream& out, const string& password, vector<unsigned char>& out_salt)
-Generates random salt (32 bytes) and random iv (12 bytes).
-Derives an AES key via PKCS5_PBKDF2_HMAC(..., PBKDF2_ITERATIONS=310000, EVP_sha256(), 32 bytes).
-Encrypts using EVP_aes_256_gcm() in streaming mode.
-Appends the GCM tag to the end of the output stream.
-Writes file format as: [salt][iv][ciphertext...][tag].
-Wipes the derived key using OPENSSL_cleanse(...).
-do_decrypt(...)
-Reads salt and iv from the file header.
-Derives the same key and decrypts ciphertext bytes.
-Verifies tag via EVP_DecryptFinal_ex; fails return causes ciphertext output removal.
-“JWT-like” share tokens (HMAC-SHA256)
-Implemented in api/encryptor/main.cpp modes:
-sign_token:
-Builds header and payload JSON strings.
-Encodes with base64url_encode.
-Signs with hmac_sha256(header.payload, secret) and base64url encodes the signature.
-Output format: header.payload.signature.
-verify_token:
-Splits the token at . delimiters.
-Recomputes expected HMAC and compares signature.
-Extracts file_id and exp from decoded payload and checks current time.
-Vault one-time download enforcement
-Implemented in api/routers/vault.py:share_download(token: str, db: Session = Depends(get_db))
-Verifies token using encryptor verify_token.
-Loads models.VaultFile by file_id.
-Enforces one-time retrieval by checking/setting db_file.is_retrieved.
-7. Design Decisions & Tradeoffs
-SQLite shared state (proxy + API + UI)
-Why chosen: simple deployment and direct cross-language integration (C writes rows; Python reads rows; React consumes via API).
-Tradeoff: concurrency/schemas must be consistent across components; the current repo has schema/column-name mismatches (see weaknesses).
-Polling SQLite for WebSocket updates
-Why chosen: avoids relying on SQLite triggers/notifications.
-Tradeoff: poll_database_for_updates() does repeated query + count aggregation every second; scaling can degrade.
-Subprocess-based crypto integration
-Why chosen: production vault crypto is implemented in C++ OpenSSL (strong primitives) and called from Python via subprocess.run([ENCRYPTOR_BIN, ...]).
-Tradeoff: overhead and security considerations:
-passwords/secrets appear on process argv (depending on OS visibility),
-requires careful return-code/stdout handling (there are correctness issues in share_download, see weaknesses).
-Custom “JWT-like” token vs standard JWT libraries
-Why chosen: lightweight custom implementation inside the same C++ binary that already handles crypto.
-Tradeoff: not fully compatible with JWT semantics and missing checks (e.g., no real one-time claim enforcement beyond DB flag).
-Proxy enforcement model (thread pool + blocking I/O)
-Why chosen: straightforward concurrency for TCP proxying and CONNECT relays.
-Tradeoff: request/response buffering is not fully robust (limited recv() sizes and simplistic header parsing).
-8. Strengths of the Project
-End-to-end system integration with real-time observability
-proxy/main.c → SQLite traffic_logs → api/websockets_manager.py → frontend/src/components/Dashboard.jsx is a complete, working pipeline for live analytics.
-Crypto primitives are implemented correctly in principle (AES-GCM + PBKDF2 + HMAC)
-api/encryptor/main.cpp uses AES-256-GCM streaming + PBKDF2-HMAC-SHA256 with a large iteration count and uses HMAC-SHA256 for token integrity.
-Clean separation between enforcement and analytics/vault services
-Proxy is “dumb” and logs/blocks; API/Frontend handle UX and higher-level workflows.
-Practical UX patterns
-frontend/src/components/Dashboard.jsx does baseline HTTP fetch + websocket live updates.
-frontend/src/components/Threats.jsx periodically refreshes status and stats while allowing manual checks/additions.
-9. Weaknesses / Possible Improvements
-Critical: DB schema mismatches across schema.sql, SQLAlchemy models, and C/Python SQL usage
-schema.sql defines threats with columns threat_category, date_added, and no is_active (it has active as a separate table structure for vault, and threats structure conflicts).
-api/models.py defines Threat with category, added_timestamp, is_active.
-proxy/main.c:is_domain_blocked() queries is_active.
-api/threat_updater.py inserts into category, added_timestamp, is_active.
-api/routers/threats.py queries category, added_timestamp.
-Result: threat sync/blocking and threat endpoints are likely broken unless the DB is pre-existing with the “ORM-style” schema.
-Improvement: make schema.sql match api/models.py column names exactly (or drop schema.sql on fresh DB and let SQLAlchemy create it).
-Token verification / decrypt correctness issues
-api/routers/vault.py:share_download() validates the token but does not validate decrypt success beyond subprocess return code.
-In api/encryptor/main.cpp, the decrypt branch always returns 0 at the end of main() even on auth failure (it prints JSON error but the process exit code may still be success).
-Improvement: make encryptor exit with non-zero status on decrypt/auth failure and/or parse stdout JSON in share_download() like decrypt_manual_file() does.
-Vault temp decrypted-file lifecycle
-share_download() writes decrypted output to VAULT_DIR (e.g., /vault/dec_<file_id>_<original_filename>) but never deletes it after serving.
-Improvement: stream decrypted content without writing to disk or implement secure cleanup (and consider FileResponse background deletion).
-Environment/config mismatches for secrets
-Root .env defines NETSHIELD_SECRET, but api/routers/vault.py expects SERVER_SECRET.
-Root .env does not define SERVER_MASTER_PASSWORD, but vault.py expects SERVER_MASTER_PASSWORD.
-Improvement: unify env var names or update vault.py to use NETSHIELD_SECRET and consistent master password config.
-Insecure/unrestricted API surface
-No authentication/authorization on threats and vault endpoints (/api/threats/add, vault decrypt/upload/share).
-api/main.py sets permissive CORS (allow_origins=["*"] with allow_credentials=True).
-Improvement: add auth, rate limiting, and correct CORS configuration.
-Proxy security risks due to string-built SQL and shell execution
-proxy/main.c:log_to_db() uses string formatting to build INSERT statements (SQL injection risk if untrusted strings contain quotes).
-The interception path builds a curl command string using intercept_filename extracted from remote headers and runs it via sh -c (execlp("sh","sh","-c", curl_cmd, ...)).
-Improvement: parameterize SQL, avoid sh -c, and sanitize/quote filenames properly.
-Analytics semantics mismatch
-The C proxy sets traffic_logs.blocked to should_intercept for intercepted responses (so “blocked” can represent “vault-intercepted” rather than “threat-blocked”).
-Improvement: split fields (e.g., threat_blocked vs vault_intercepted) for correct dashboard metrics.
-Proxy parsing limitations
-proxy_parse.c + proxy/main.c effectively support GET-only for non-CONNECT requests (parser rejects non-GET).
-Improvement: implement broader HTTP parsing and robust streaming/body handling.
-10. Resume-Ready Bullet Points
-Built a full-stack network security gateway with a C-based TCP/HTTP proxy that enforces SQLite threat intelligence (proxy/main.c:is_domain_blocked) and logs traffic analytics (traffic_logs) for real-time monitoring.
-Implemented real-time observability using FastAPI WebSockets with background SQLite polling (api/websockets_manager.py:poll_database_for_updates) and a React dashboard consuming live streams + chart aggregation (/api/traffic/chart).
-Developed a secure encrypted vault service by integrating a C++ OpenSSL engine into a Python API (api/routers/vault.py calling api/encryptor/main.cpp) using AES-256-GCM + PBKDF2 key derivation and HMAC-signed share tokens.
-Engineered threat-intel ingestion by fetching external blocklists and persisting them to SQLite (api/threat_updater.py:update_threats), enabling UI-driven refresh/check workflows (api/routers/threats.py) and automated proxy blocking.
-If you want, I can also produce a “module interaction diagram” (text/mermaid-style) and a second pass that enumerates every endpoint and every DB table/column used by each component, specifically to pinpoint where the schema mismatches will break runtime behavior.
+## Phase 1B: “Keep It Alive Under Concurrency” Episode
+
+Once single-client relay works, multiple clients quickly expose resource instability. `Proxy server/proxyserver.c` shows threaded request handling and semaphores, strongly suggesting this phase happened early: “it works for one client, but melts under many.”
+
+A common wrong approach here is scaling by only increasing thread count. That frequently worsens behavior because lock contention and scheduling overhead dominate. The code’s semaphore and mutex additions indicate the project moved from naive concurrency to bounded concurrency after observing stalls, memory growth, or latency spikes.
+
+Another likely issue in this period is cache correctness. The old LRU cache in `Proxy server/proxyserver.c` stores full response payloads and keys by full request text, which is useful for speed experiments but fragile in production semantics. It probably produced confusing states where stale or mismatched responses were served under subtle request differences.
+
+### Likely debugging process
+
+1. Run many parallel browser requests.
+2. Observe random crashes/timeouts.
+3. Add per-request logging and semaphore value traces.
+4. Add mutex protection around shared cache list.
+5. Clamp concurrency with semaphore rather than unlimited threads.
+
+### Refactor outcome
+
+Concurrency moved from “best effort” to “explicitly bounded,” a decision that later evolves into the queue + worker architecture in `proxy/main.c`.
+
+---
+
+## Phase 2A: Parsing Becomes a First-Class Concern
+
+After transport debugging, parsing shifts from helper utility to core infrastructure. The parser (`proxy/proxy_parse.c`) is no longer optional because filtering and deterministic forwarding depend on extracted fields like host, path, and method.
+
+The wrong approach likely tried first is direct substring parsing inline inside request handler. That can work for one fixed browser and fails for format variance. The move to `ParsedRequest` and `ParsedHeader` indicates a deliberate attempt to isolate parse logic from proxy control flow.
+
+During this transition, a second wrong approach was probably over-acceptance: attempting to accept too many forms too early and forwarding malformed requests downstream. The current strict checks (method restrictions, version format checks, required terminators, bounded lengths) suggest the team narrowed accepted grammar to get stable behavior first.
+
+### Likely parser bugs
+
+- path normalization bugs (double slash handling, missing path fallback).
+- Host parsing mistakes when port is present.
+- Header parse crashes when colon is missing.
+- Memory errors during header remove/set cycles.
+
+### Decision that changed trajectory
+
+Treat parser failure as a legitimate branch, not an impossible case. That mindset reduces undefined behavior and improves overall stability at the cost of rejecting some valid but uncommon traffic.
+
+---
+
+## Phase 2B: Reconstruction and Canonical Forwarding
+
+Parsing alone was not enough; the project also needed controlled reconstruction. `ParsedRequest_unparse(...)` is a strong hint that the team saw practical differences between “what client sent” and “what upstream should receive.”
+
+A likely failure in this period was forwarding inconsistent connection headers and then getting mixed keep-alive behavior, half-closed sockets, and lingering reads. The explicit `Connection: close` normalization seen in both legacy and modern proxy paths looks like a direct response to that category of bugs.
+
+This phase introduces a recurring NetShield pattern: prefer deterministic behavior over theoretical protocol completeness in early iterations. That same pattern appears later in filtering and vault flows.
+
+---
+
+## Phase 3A: Threat Filtering Prototype
+
+Once host extraction worked, rule enforcement became possible. The earliest filtering likely started as hardcoded checks and then moved quickly into database-backed checks for persistence and operability.
+
+In current architecture, filtering reads from SQLite in `proxy/main.c:is_domain_blocked(...)`, but this likely evolved through intermediate states where rule storage and lookup contracts were unstable. Evidence: root `schema.sql` and runtime code disagree on some threat columns, indicating multiple schema generations.
+
+### Wrong approach likely tried
+
+- Fast feature additions without strict migration plan.
+- Assuming one schema definition would stay aligned across C, Python raw SQL, and ORM models automatically.
+
+### Consequence
+
+Filtering correctness became vulnerable to silent drift. This is one of the most important historical lessons in the project: policy logic is only as reliable as schema discipline.
+
+---
+
+## Phase 3B: External Feed Ingestion and Policy Operations
+
+Adding feeds via `api/threat_updater.py` is likely motivated by stale manual blocklists. This introduces a new operational class of bugs: ingestion scale and synchronization behavior.
+
+The updater’s streaming parse and chunked commits show the team likely hit memory or lock pressure when trying simpler full-load inserts. Chunking to 5000 entries appears to be an empirical compromise between transaction overhead and DB responsiveness.
+
+`api/routers/threats.py` adds `/refresh`, `/status`, `/stats`, `/recent`, and `/add`, which indicates the team realized rule ingestion without operator visibility is untrustworthy. Operational transparency became part of filtering, not an optional dashboard add-on.
+
+### Likely bugs in this episode
+
+- duplicate entries and noisy updates.
+- long-running refresh tasks with unclear operator feedback.
+- sync overlap issues when refresh triggered twice.
+- mismatch between “sync says done” and “proxy actually enforcing new entries.”
+
+### Refactor response
+
+- Introduced in-memory `sync_state` lock and status messaging.
+- Added telemetry table (`threat_intel_stats`) for visibility.
+- Kept route-based manual overrides for urgent intervention.
+
+---
+
+## Phase 4A: From Thread-Per-Request to Controlled Worker Architecture
+
+This is one of the largest architectural jumps: the move from `Proxy server/proxyserver.c` execution style to `proxy/main.c` queue + worker model.
+
+The likely trigger is not theoretical optimization; it is operational pain under load. Thread-per-request is easy to write and hard to keep predictable under sustained concurrency, especially when each request can branch into DB calls, remote connects, and optional interception pipelines.
+
+The new model introduces:
+
+- bounded queue admission,
+- fixed worker pool,
+- semaphore gating of active operations,
+- shared logging lock,
+- periodic utilization metric writes.
+
+This is a mature systems step because it acknowledges that preventing overload collapse is as important as maximizing throughput.
+
+### Likely debugging posture
+
+- Reproduce under synthetic bursts.
+- Observe where latency spikes (accept, queue, DB write, upstream connect, send loops).
+- Add explicit instrumentation points.
+- Tune limits and timeouts iteratively.
+
+---
+
+## Phase 4B: Observability Convergence (REST + WebSocket)
+
+As backend complexity increased, the frontend needed both fast boot and live updates. The project likely first tried simple polling and found it laggy or expensive for “live dashboard” UX.
+
+`api/websockets_manager.py` plus `api/routers/traffic.py` reflects the compromise:
+
+- REST for deterministic snapshots,
+- WebSocket for incremental deltas,
+- chart recalculation by endpoint polling after updates.
+
+The likely bug here is state skew: logs appear before aggregates update, or chart lags behind counters. The dashboard’s delayed chart refresh pattern suggests this was observed and mitigated pragmatically.
+
+---
+
+## Phase 5A: Vault Evolution from Experimental Crypto to Secure Pipeline
+
+The repository’s encryption lineage is visible. `encrypty/src/app/encryptDecrypt/Cryption.cpp` appears to be early educational or experimental crypt logic (simple byte-shift style). Later, `api/encryptor/main.cpp` and `proxy/encryptor/main.cpp` implement AES-GCM, PBKDF2, and HMAC token tooling.
+
+This indicates a major design correction: recognizing that reversible byte transforms are not cryptographic security. The team likely discovered this either through self-review, failed integrity expectations, or requirements expansion around secure sharing.
+
+The modern vault path (`api/routers/vault.py`) then layers operational concerns:
+
+- file temp staging,
+- subprocess orchestration,
+- metadata persistence,
+- share-link token generation/verification,
+- one-time retrieval semantics.
+
+### Likely bugs in this episode
+
+- decrypt failures due to mismatched salt/iv/key derivation expectations,
+- subprocess stdout contract parse errors,
+- one-time retrieval race windows,
+- temp file cleanup misses.
+
+### Refactor response
+
+- standardized CLI modes in encryptor,
+- added JSON status outputs,
+- added background cleanup task in `api/main.py`,
+- added stronger error responses in API routes.
+
+---
+
+## Phase 5B: Security Surface Hardening and Access Control
+
+As control-plane features expanded, the need for auth became unavoidable. The project adds auth seed/migration and route dependencies (`api/main.py`, `api/auth_utils.py`, `api/routers/auth.py`) and frontend token gating (`frontend/src/App.jsx`, `frontend/src/utils/api.js`).
+
+The wrong approach likely earlier was leaving control endpoints open during rapid development. This is common and often intentional at prototype stage. The refactor to protected routes marks transition from internal demo to operator-facing platform.
+
+Rate limiting middleware appears in `api/main.py` as lightweight abuse control. This again reflects practical hardening: enough protection for single-instance operation without introducing distributed infrastructure complexity too early.
+
+---
+
+## Phase 6A: Integration Debt Becomes the Main Engineering Problem
+
+At current maturity, the project’s hardest issues are no longer “how to write a proxy” or “how to encrypt a file.” The hardest issues are integration contracts across languages and components:
+
+- C proxy SQL assumptions,
+- Python ORM vs raw SQL assumptions,
+- root schema vs runtime schema assumptions,
+- subprocess stdout contracts between API and native binaries.
+
+This is typical of successful iterative systems: early algorithmic problems are replaced by contract-governance problems.
+
+The likely next bugs are subtle, not catastrophic:
+
+- policy appears active but misses due to normalization mismatch,
+- dashboard values look plausible but are partially stale,
+- vault link behavior works in happy path but fails edge timing windows.
+
+These bugs are harder because they do not always crash the system; they erode trust quietly.
+
+---
+
+## Phase 6B: Probable Future Refactor Sequence
+
+If the project continues on current trajectory, the most likely next refactor order is:
+
+1. **Schema governance first**  
+   Introduce migration discipline and align all column contracts across C/Python layers.
+
+2. **Parser broadening second**  
+   Expand beyond strict GET-only assumptions while preserving deterministic safety.
+
+3. **Rule canonicalization third**  
+   Centralize domain normalization and subdomain policy semantics.
+
+4. **Logging contract hardening fourth**  
+   Parameterize SQL writes fully and add clearer failure telemetry.
+
+5. **Scalability mechanisms fifth**  
+   Move from polling/SQLite limits only when operational load proves necessity.
+
+This order matters because scaling without contract integrity magnifies silent correctness bugs.
+
+---
+
+## Expanded Retrospective: What the Team Likely Learned
+
+- Networking correctness is mostly edge-case handling, not socket API memorization.
+- Parsing strictness can be a survival strategy during early stabilization.
+- Security policy quality depends more on data contracts than on query cleverness.
+- “It works locally” is not enough for operational confidence without live visibility.
+- Crypto primitives are only one part; lifecycle orchestration and retrieval semantics matter equally.
+- Most long-term bugs in multi-language systems come from boundary assumptions, not single-file logic errors.
+
+---
+
+# PART 5: ENGINEERING DECISIONS
+
+This section lists the major engineering decisions that define NetShield’s current architecture. Each decision is described with its context, realistic alternatives, reasoning behind the chosen path, and trade-offs that remain active today.
+
+## Decision 1: Build a native proxy core in C instead of implementing traffic-plane logic in Python
+
+### Context
+
+Traffic handling is the highest-frequency path in the system and requires low-level socket control, timeout behavior, and explicit branch-level transport handling (`proxy/main.c`).
+
+### Options available
+
+- Implement entire proxy in Python/FastAPI async stack.
+- Use existing reverse-proxy platform (Nginx/Envoy) with plugins.
+- Build custom C proxy core and keep policy/control plane elsewhere.
+
+### Why chosen
+
+The chosen architecture (`proxy/main.c`) keeps latency-sensitive request branching close to socket primitives while leaving slower orchestration tasks to Python. This fits the project’s educational + control goals: full visibility of request lifecycle and branch logic without heavy external proxy framework abstraction.
+
+### Trade-offs
+
+- **Pros**: deterministic control, low-level transparency, no plugin black box.
+- **Cons**: more manual responsibility for protocol edge cases, memory safety, and transport correctness.
+
+---
+
+## Decision 2: Use queue + worker pool + semaphore instead of thread-per-request
+
+### Context
+
+Legacy style (`Proxy server/proxyserver.c`) reflects early per-client thread handling. Under burst traffic, that model is unstable and expensive.
+
+### Options available
+
+- Continue thread-per-request with higher thread caps.
+- Full event-loop architecture (epoll/kqueue/libuv style).
+- Bounded queue + fixed workers + semaphore gate (current in `proxy/main.c`).
+
+### Why chosen
+
+The current model in `proxy/main.c` is a practical middle ground: significantly safer than unbounded threading but simpler than full async reactor rewrites. It also lets the team add load telemetry (`system_stats.active_workers`) with clear semantics.
+
+### Trade-offs
+
+- **Pros**: bounded resource behavior, predictable overload handling.
+- **Cons**: queue drops under saturation, static limits require tuning, no automatic scaling.
+
+---
+
+## Decision 3: Keep parsing explicit and strict with custom parser modules
+
+### Context
+
+Filtering and forwarding need reliable host/path extraction. Raw string forwarding is fragile.
+
+### Options available
+
+- Substring/regex extraction inline in proxy handler.
+- External production HTTP parsing library.
+- Custom parser (`proxy/proxy_parse.c`, `proxy/proxy_parse.h`) with constrained grammar.
+
+### Why chosen
+
+Custom parser gives full control over accepted shapes and normalization. In current form it prioritizes deterministic behavior and safe rejection over broad protocol coverage.
+
+### Trade-offs
+
+- **Pros**: auditable behavior, low dependency overhead.
+- **Cons**: method/protocol compatibility limits, parser maintenance burden, potential false rejections.
+
+---
+
+## Decision 4: Evaluate rules locally in proxy against SQLite rather than calling API per request
+
+### Context
+
+Policy check is in hot path (`is_domain_blocked(...)` in `proxy/main.c`).
+
+### Options available
+
+- API RPC check on every request.
+- In-memory proxy cache only.
+- Local DB check using shared SQLite (chosen).
+
+### Why chosen
+
+Local SQL check removes per-request network dependency and gives stable latency profile in single-host deployment.
+
+### Trade-offs
+
+- **Pros**: no control-plane hop in hot path, immediate consistency with shared DB updates.
+- **Cons**: strong schema coupling; DB/query mismatches can silently degrade filtering.
+
+---
+
+## Decision 5: Use shared SQLite file across proxy and API
+
+### Context
+
+Need cross-language shared state with minimal deployment complexity (`docker-compose.yml`, `api/database.py`, `proxy/main.c`).
+
+### Options available
+
+- External DBMS from day one (Postgres/MySQL).
+- Message bus + independent stores.
+- Shared SQLite file on mounted volume (chosen).
+
+### Why chosen
+
+SQLite keeps local setup simple and provides transparent inspectability during rapid iteration.
+
+### Trade-offs
+
+- **Pros**: operational simplicity, fast local bootstrap.
+- **Cons**: write concurrency ceilings, lock sensitivity, migration discipline is critical.
+
+---
+
+## Decision 6: Mix ORM and raw SQL in API layer
+
+### Context
+
+Some routes evolved quickly and needed direct SQL flexibility (`api/routers/threats.py`), while other paths use ORM models (`api/models.py`, `api/routers/traffic.py`).
+
+### Options available
+
+- Pure ORM everywhere.
+- Raw SQL everywhere.
+- Mixed mode (chosen).
+
+### Why chosen
+
+Mixed mode reduces delivery friction during feature growth while still benefiting from model definitions in stable paths.
+
+### Trade-offs
+
+- **Pros**: implementation velocity.
+- **Cons**: contract drift risk, duplicated schema assumptions, higher cognitive load.
+
+---
+
+## Decision 7: Threat intelligence ingestion via streaming + chunked inserts
+
+### Context
+
+External feeds can be very large (`api/threat_updater.py`).
+
+### Options available
+
+- Download full file then parse in memory.
+- Parse stream line-by-line and commit in batches (chosen).
+- Offload to external ETL pipeline.
+
+### Why chosen
+
+Streaming parse with batch commits reduces memory pressure and keeps SQLite responsive during ingestion.
+
+### Trade-offs
+
+- **Pros**: memory efficiency, practical robustness on large feeds.
+- **Cons**: update duration still significant, lock pressure during large batches.
+
+---
+
+## Decision 8: Real-time model = REST snapshot + WebSocket deltas
+
+### Context
+
+Dashboard needs both initial consistency and live updates (`api/routers/traffic.py`, `api/websockets_manager.py`, `frontend/src/components/Dashboard.jsx`).
+
+### Options available
+
+- Poll-only frontend.
+- WebSocket-only state.
+- Hybrid snapshot + delta (chosen).
+
+### Why chosen
+
+Hybrid avoids cold-start ambiguity and still provides low-latency updates.
+
+### Trade-offs
+
+- **Pros**: stable initial load, responsive live UX.
+- **Cons**: temporary state skew windows between push and pull updates.
+
+---
+
+## Decision 9: Integrate vault encryption through subprocess bridge to native binary
+
+### Context
+
+Vault needs cryptographic operations with strong primitives and predictable behavior (`api/routers/vault.py`, `api/encryptor/main.cpp`).
+
+### Options available
+
+- Pure Python crypto implementation.
+- In-process C extension bindings.
+- Subprocess orchestration to native binary (chosen).
+
+### Why chosen
+
+Subprocess mode isolates crypto engine, keeps API layer simpler, and allows CLI-like deterministic contracts (`encrypt`, `decrypt`, `sign_token`, `verify_token`).
+
+### Trade-offs
+
+- **Pros**: strong primitive control, separation of concerns.
+- **Cons**: process spawn overhead, contract fragility if stdout/exit semantics drift.
+
+---
+
+## Decision 10: Add interception workflow in proxy response path
+
+### Context
+
+Need ability to capture suspicious downloadable payloads in transit (`proxy/main.c`, `proxy/vault_helper.c`).
+
+### Options available
+
+- No interception; only allow/block by domain.
+- Full content inspection/sandbox pipeline.
+- Header-heuristic interception to vault (chosen).
+
+### Why chosen
+
+Heuristic interception gives practical secure-isolation behavior without requiring full DPI stack complexity.
+
+### Trade-offs
+
+- **Pros**: operationally useful containment path.
+- **Cons**: false positives/negatives, heuristic drift, potential UX/backend truth gaps.
+
+---
+
+## Decision 11: Introduce auth gating and route-level protection
+
+### Context
+
+As control surfaces expanded, unauthenticated mutation endpoints became high risk (`api/auth_utils.py`, `api/routers/auth.py`, dependencies in routes, `frontend/src/App.jsx`).
+
+### Options available
+
+- Leave API open in trusted environment.
+- Global middleware gate for all endpoints.
+- Route-level dependencies for protected paths (chosen).
+
+### Why chosen
+
+Route-level protection allows selective hardening with explicit intent while preserving flexibility for public/health endpoints.
+
+### Trade-offs
+
+- **Pros**: clear security intent per route.
+- **Cons**: omission risk if a sensitive route is added without dependency.
+
+---
+
+## Decision 12: Keep scaling architecture local-first and defer heavy infra
+
+### Context
+
+System currently targets tight local/developer deployment loops (`docker-compose.yml`).
+
+### Options available
+
+- Early migration to distributed event bus + external DB.
+- Keep local-first architecture and harden contracts first (chosen).
+
+### Why chosen
+
+The team prioritized correctness transparency and delivery speed over premature distributed complexity.
+
+### Trade-offs
+
+- **Pros**: fast iteration, lower ops burden.
+- **Cons**: known throughput ceilings and distributed coordination gaps.
+
+---
+
+# PART 6: CHALLENGES
+
+This section explains concrete challenge classes observed in code behavior and architecture boundaries. For each challenge: root cause, fix applied, and credible alternative solutions.
+
+## Challenge 1: Performance pressure in proxy hot path
+
+### Root cause
+
+- High-frequency request loop combines parse, policy check, upstream IO, and synchronous DB logging in one worker.
+- Logging is in-band (`log_to_db(...)` in `proxy/main.c`) and serialized by `log_mutex`.
+
+### Fix applied
+
+- Bounded queue + worker pool + semaphore.
+- Socket timeout controls to prevent indefinite worker pinning.
+- Busy-timeout and mutex strategy around SQLite writes.
+
+### Alternative solutions
+
+- Asynchronous event loop proxy implementation.
+- Dedicated logging queue thread/process to decouple DB writes from request handling.
+- Batch log writes with bounded flush interval.
+
+---
+
+## Challenge 2: Parsing failures on malformed and fragmented inputs
+
+### Root cause
+
+- Parser expects complete headers in available buffer and enforces strict grammar (`proxy/proxy_parse.c`).
+- Current method acceptance is narrow (GET-centric).
+
+### Fix applied
+
+- Added explicit structural checks (`\r\n\r\n`, version format, bounds).
+- Added normalization and reconstruction path to stabilize forwarding.
+
+### Alternative solutions
+
+- Incremental stateful parser supporting multi-chunk assembly robustly in current proxy loop.
+- Integrate proven HTTP parser library for broader compatibility.
+- Extend parser support incrementally with contract tests per method/form.
+
+---
+
+## Challenge 3: Rule matching correctness vs simplicity
+
+### Root cause
+
+- Exact-domain match logic with limited canonicalization in `is_domain_blocked(...)`.
+- Schema contract mismatch risk across root SQL, models, and raw SQL.
+
+### Fix applied
+
+- Prepared statement query with dual host bind (raw + `www.`-stripped variant).
+- Feed updater and manual add controls to keep table populated and operator-editable.
+
+### Alternative solutions
+
+- Shared canonicalization library used by proxy + updater + API routes.
+- Domain trie/suffix strategy for subdomain family matching.
+- Precomputed normalized rule tables with stricter migration governance.
+
+---
+
+## Challenge 4: SQLite contention and contract drift
+
+### Root cause
+
+- Multiple writers/readers across C and Python processes on same DB file.
+- Mixed ORM + raw SQL evolution increases drift risk.
+
+### Fix applied
+
+- SQLite busy timeout.
+- Mutex around critical proxy write sections.
+- Batch insert in threat updater to reduce commit churn.
+
+### Alternative solutions
+
+- Introduce migration framework and schema checksum checks at startup.
+- Move to external DB when concurrency thresholds are crossed.
+- Split write-heavy telemetry from policy tables.
+
+---
+
+## Challenge 5: Real-time telemetry consistency
+
+### Root cause
+
+- Websocket deltas and REST aggregates are generated through separate timing paths.
+- Polling interval and query timing can produce temporary inconsistency windows.
+
+### Fix applied
+
+- Hybrid state model in dashboard: bootstrap fetch + websocket stream.
+- Periodic refetch behavior after delta events.
+
+### Alternative solutions
+
+- Unified event sourcing model with server-side derived snapshots per event tick.
+- Broker-based pub/sub with versioned sequence offsets.
+- Client-side reconciliation keyed by monotonic event IDs.
+
+---
+
+## Challenge 6: Interception reliability and UX truthfulness
+
+### Root cause
+
+- Interception decisions are heuristic (header signatures) and may misclassify.
+- Success confirmation can be shown even when deeper persistence guarantees are imperfect.
+
+### Fix applied
+
+- Introduced `intercept_and_vault(...)` pipeline and vault metadata writes.
+- Added explicit user-facing interception confirmation to avoid silent behavior.
+
+### Alternative solutions
+
+- Add hard acknowledgment checks before confirmation response.
+- Persist interception job status with retry/failure semantics.
+- Add richer MIME/content validation and allowlist controls.
+
+---
+
+## Challenge 7: Crypto pipeline and subprocess contract fragility
+
+### Root cause
+
+- API correctness depends on native binary mode outputs and return behavior.
+- Parsing JSON from subprocess stdout is vulnerable to contract drift.
+
+### Fix applied
+
+- Standardized mode commands in encryptor (`encrypt`, `decrypt`, `sign_token`, `verify_token`).
+- Added structured JSON outputs and route-level validation/error paths.
+
+### Alternative solutions
+
+- Statically linked service wrapper with typed IPC protocol.
+- In-process bindings with strict interface contracts.
+- Contract tests that run binary/API integration in CI.
+
+---
+
+## Challenge 8: Scaling concerns beyond local-first envelope
+
+### Root cause
+
+- In-memory locks (`sync_state`, rate limiter maps) are single-process scoped.
+- SQLite and polling architecture have known horizontal scale limits.
+
+### Fix applied
+
+- Current design intentionally remains single-node optimized and explicit about limits.
+
+### Alternative solutions
+
+- Distributed lock/state backend for threat sync coordination.
+- External cache/rate-limit store.
+- Message bus for real-time pipeline and write decoupling.
+
+---
+
+# PART 7: LIMITATIONS
+
+This section describes what the current system does not handle well, where it can break, and why those boundaries exist.
+
+## Limitation 1: Full HTTP method/protocol compatibility is not guaranteed
+
+- Parser path is strict and currently optimized for limited request forms in `proxy/proxy_parse.c`.
+- Non-GET or unusual proxy request forms may fail parse and degrade handling.
+- Break condition: clients using broader HTTP semantics than parser currently supports.
+
+## Limitation 2: Partial request assembly is not fully robust in modern proxy path
+
+- Current `proxy/main.c` request handling starts from first `recv` chunk for parse decisions.
+- Fragmented header delivery can trigger parse failure paths.
+- Break condition: large/fragmented request headers under certain network patterns.
+
+## Limitation 3: Domain matching is mostly exact-match with light normalization
+
+- `is_domain_blocked(...)` handles basic `www.` normalization only.
+- Advanced canonicalization (punycode, trailing-dot variants, broad subdomain policy semantics) is limited.
+- Break condition: malicious domains exploiting representation variants.
+
+## Limitation 4: Schema drift can silently impact security behavior
+
+- Mismatch potential exists between root `schema.sql`, ORM models, and raw SQL statements.
+- Break condition: deployment initialized with schema variant incompatible with proxy/API assumptions.
+
+## Limitation 5: Logging and policy checks share SQLite contention surface
+
+- Under heavy throughput, lock contention can increase latency and drop observability fidelity.
+- Break condition: sustained high write pressure with concurrent rule updates and traffic logging.
+
+## Limitation 6: Interception relies on heuristics, not deep content intelligence
+
+- Header-based triggers catch many but not all risky payload cases.
+- False positives and false negatives are both possible.
+- Break condition: payloads with misleading/absent content headers.
+
+## Limitation 7: CONNECT tunnel visibility ends after establishment
+
+- Policy check happens at CONNECT target boundary; encrypted in-tunnel payload inspection is not performed.
+- Break condition: threats occurring inside established encrypted sessions after allowed handshake.
+
+## Limitation 8: Real-time dashboard can show short-lived skew
+
+- Event and aggregate update timings are not perfectly atomic across all paths.
+- Break condition: burst traffic where websocket log deltas outrun aggregate recomputation.
+
+## Limitation 9: Control-plane protections are strong but not globally distributed
+
+- Rate limiting and sync state locks are process-local.
+- Break condition: multi-instance deployments without shared coordination services.
+
+## Limitation 10: Vault lifecycle semantics are operationally useful but not fully transactional across all edges
+
+- File decrypt/share flows rely on subprocess and file-system steps that can fail at intermediate points.
+- Break condition: partial failures between token validation, file operations, and response delivery.
+
+## Limitation 11: Scalability architecture is intentionally deferred
+
+- No broker-backed eventing, no external DB partitioning strategy, no multi-node policy consistency protocol yet.
+- Break condition: scale requirements that exceed single-node SQLite + polling envelope.
+
+## Limitation 12: Integration complexity is now the primary risk surface
+
+- Multi-language boundaries (C, Python, C++, React) increase contract-management burden.
+- Break condition: one layer changes interface assumptions without synchronized updates/tests across others.
+
+---
+
+## Limitation Summary in One Statement
+
+NetShield is strong as a local-first, deeply inspectable security gateway platform, but it can break under schema drift, protocol edge variance, and distributed-scale assumptions unless contract governance and scaling architecture evolve in lockstep with features.
+
+---
+
+# PART 8: END-TO-END FLOW
+
+This section explains, with exact execution semantics, what happens when a user sends traffic through NetShield. The flow is described in strict runtime order: **User -> Proxy -> Parsing -> Rule Engine -> Response**, then how the decision propagates into observability and control surfaces.
+
+## 8.1 Primary Request Path (Gateway Traffic)
+
+### Step 1: User emits request to proxy endpoint
+
+The user’s browser or client is configured to use the proxy service port from `docker-compose.yml` (default `8888`). The TCP connection lands in `proxy/main.c:main()`, where `accept(...)` returns a client socket descriptor.
+
+What is important here is that NetShield does not process this request inline in `main()`. It inserts the socket into a bounded queue via `enqueue(...)`. This is not a cosmetic implementation detail. It is the first reliability boundary in the flow: the system decides whether to admit work or shed load immediately.
+
+If queue is saturated (`MAX_CONNECTIONS`), the request is dropped at admission. That outcome is intentional overload control and part of the real flow design.
+
+### Step 2: Proxy worker claims request and initializes execution context
+
+A worker thread in `proxy/main.c:worker_thread(...)` pulls the socket with `dequeue()`, acquires a semaphore slot (`sem_wait(&worker_sem)`), sets socket timeouts, and resolves client IP metadata (`getpeername` + `inet_ntop`).
+
+This step creates the execution context used for all downstream decisions:
+
+- request bytes,
+- client identity,
+- timing/lifetime constraints,
+- DB handle for rule/log operations.
+
+If the first `recv(...)` fails or returns empty, the flow ends here with cleanup. That means some user requests never reach parsing/rules by design, and this should be understood as a transport-level failure class, not a policy outcome.
+
+### Step 3: Proxy classifies protocol path (CONNECT vs non-CONNECT)
+
+The worker inspects the first bytes:
+
+- `CONNECT ...` -> HTTPS tunnel path.
+- otherwise -> HTTP parse path.
+
+This branch is fundamental because the depth of inspectability changes immediately:
+
+- CONNECT path can inspect only the authority in the handshake.
+- HTTP path can parse method/path/headers and inspect first response headers.
+
+### Step 4: Parsing stage (HTTP branch)
+
+For non-CONNECT traffic, proxy allocates `ParsedRequest` and invokes `ParsedRequest_parse(...)` from `proxy/proxy_parse.c`.
+
+Raw bytes become structured fields:
+
+- method,
+- protocol,
+- host,
+- port,
+- path,
+- headers.
+
+Then the proxy applies canonical request behavior:
+
+- forces `Connection: close`,
+- ensures `Host` exists,
+- rebuilds outbound request with `ParsedRequest_unparse(...)`.
+
+If parsing fails, the request cannot proceed through normal rule/forward logic. This is one of the system’s key boundary conditions and explains why parser capability directly impacts enforcement coverage.
+
+### Step 5: Rule engine evaluation (both CONNECT and HTTP paths)
+
+Rule matching runs in `proxy/main.c:is_domain_blocked(...)` using local SQLite (`threats` table). The function checks both raw host and basic normalized host (`www.` stripped) with a prepared statement.
+
+This is the policy critical point:
+
+- result row -> blocked,
+- no row -> allowed.
+
+Policy corpus arrives through:
+
+- feed ingestion (`api/threat_updater.py`),
+- manual rules (`api/routers/threats.py:/add`).
+
+Because this lookup is local, policy checks are fast and independent of API reachability during the request itself. The trade-off is strong schema contract sensitivity across C and Python layers.
+
+### Step 6: Response execution branch
+
+#### 6A: Blocked request
+
+Proxy immediately responds with `HTTP/1.1 403 Forbidden`. It logs the event as blocked in `traffic_logs` through `log_to_db(...)`.
+
+#### 6B: Allowed CONNECT request
+
+Proxy resolves upstream host (`connectRemoteServer`), replies `HTTP/1.1 200 Connection Established`, then relays bytes bidirectionally in `handle_https(...)` with `select(...)` until EOF/error/timeout.
+
+#### 6C: Allowed HTTP request
+
+Proxy sends reconstructed request upstream, receives first response chunk, extracts status code heuristically, and chooses:
+
+- normal passthrough streaming, or
+- interception pipeline if downloadable/sensitive headers are detected.
+
+### Step 7: Optional interception subflow
+
+If headers match interception criteria in `proxy/main.c` (e.g., attachment disposition or selected MIME types), proxy calls `intercept_and_vault(...)` in `proxy/vault_helper.c`.
+
+That path:
+
+- streams payload through native encryptor subprocess,
+- stores encrypted artifact in `/vault`,
+- records vault metadata row,
+- returns confirmation HTML to client instead of original payload.
+
+This is where request flow becomes security-workflow flow, not just transport flow.
+
+### Step 8: Logging and persistence finalization
+
+Every completed branch attempts `log_to_db(...)` insertion into `traffic_logs` with:
+
+- domain,
+- method/path,
+- status code,
+- request/response sizes,
+- blocked flag,
+- client IP.
+
+This log write is the canonical bridge from runtime behavior to analytics.
+
+### Step 9: API materialization and live broadcast
+
+Background task `api/websockets_manager.py:poll_database_for_updates()` scans new `traffic_logs.id` rows, emits websocket `new_log` events, and sends updated aggregate counters.
+
+REST endpoints in `api/routers/traffic.py` provide snapshot views (`/logs`, `/stats`, `/chart`) used by initial page loads and periodic refreshes.
+
+### Step 10: Frontend state reconciliation and operator visibility
+
+`frontend/src/components/Dashboard.jsx`:
+
+- bootstraps baseline from REST,
+- applies websocket deltas,
+- refreshes charts/stats.
+
+The user ultimately sees:
+
+- request allowed/blocked outcomes,
+- traffic distribution trends,
+- load indicators,
+- anomaly overlays (from separate analysis path).
+
+That completes the end-to-end flow from single request to operational evidence.
+
+## 8.2 Flow Integrity Notes (Why this flow can drift)
+
+- Parser failures remove requests from policy visibility in practical terms.
+- Schema drift can make rule check silently less effective.
+- Logging failures after response send produce “decision happened, analytics missing” gaps.
+- Websocket and REST refresh timing can create short-lived dashboard skew.
+
+These are not side notes; they are core to understanding how NetShield behaves under real stress and imperfect conditions.
+
+---
+
+# PART 9: MOST IMPORTANT FILES
+
+This section identifies the files that actually control system behavior, not just supporting utilities.
+
+## 9.1 Core Runtime Files
+
+### `proxy/main.c`
+
+This is the most critical runtime file in the entire project. It is the enforcement engine, transport router, and first observability producer. If this file is wrong, policy, performance, and telemetry all degrade simultaneously.
+
+It contains:
+
+- socket ingress loop,
+- queue/worker concurrency model,
+- CONNECT/HTTP branch logic,
+- rule checks,
+- interception trigger logic,
+- traffic log writes.
+
+### `proxy/proxy_parse.c` and `proxy/proxy_parse.h`
+
+These define what “valid request” means for NetShield’s HTTP path. They are critical because filtering quality depends on accurate host/path extraction.
+
+Any parser limitation is directly a policy limitation.
+
+### `proxy/vault_helper.c`
+
+This file is critical for interception integrity. It bridges network payload handling and vault cryptographic storage through subprocess/pipe orchestration.
+
+It is where payload capture either becomes secure artifact handling or fails.
+
+### `api/main.py`
+
+This is control-plane bootstrap and lifecycle orchestration:
+
+- DB initialization,
+- auth seed/migration,
+- middleware,
+- background tasks (websocket poller + vault cleanup),
+- router mounting.
+
+If this file is misconfigured, API-level governance and housekeeping degrade quickly.
+
+### `api/routers/traffic.py`
+
+Critical for translating raw telemetry into consumable operational views:
+
+- logs list,
+- aggregate stats,
+- chart buckets,
+- websocket endpoint integration.
+
+Without this file, proxy logs remain opaque rows rather than actionable observability.
+
+### `api/websockets_manager.py`
+
+Critical for “live” claim of the platform. It is the delta propagation engine from DB row inserts to frontend live stream.
+
+### `api/routers/threats.py` + `api/threat_updater.py`
+
+Together these form the policy lifecycle:
+
+- source ingestion,
+- sync controls,
+- manual overrides,
+- status introspection.
+
+These files determine whether rule engine stays fresh or decays into stale defense.
+
+### `api/routers/vault.py`
+
+Critical because it turns crypto binary capabilities into operator workflows:
+
+- upload encryption,
+- share token generation/verification,
+- controlled retrieval,
+- decryption path.
+
+### `api/encryptor/main.cpp`
+
+This is cryptographic trust core:
+
+- AES-256-GCM file operations,
+- PBKDF2 key derivation,
+- HMAC token signing/verification.
+
+If this file has correctness issues, the vault’s security guarantees collapse.
+
+### `frontend/src/components/Dashboard.jsx`
+
+Most critical frontend file for operations: it fuses initial state, websocket stream, and derived metrics into the interface operators trust.
+
+### `frontend/src/components/Threats.jsx`
+
+Critical operational control UI for policy updates, manual blocks, and threat status validation.
+
+### `frontend/src/components/Vault.jsx`
+
+Critical workflow UI for secure file lifecycle from upload through decrypt/share retrieval.
+
+## 9.2 Entry Points
+
+- Proxy entry point: `proxy/main.c:main`.
+- API entry point: `api/main.py` (module-level init + FastAPI app + startup hooks).
+- Frontend entry points: `frontend/src/main.jsx` and `frontend/src/App.jsx`.
+- Crypto engine entry point: `api/encryptor/main.cpp:main`.
+
+## 9.3 Critical Logic Hotspots
+
+- Rule decision: `proxy/main.c:is_domain_blocked`.
+- Traffic branch execution: `proxy/main.c:worker_thread`.
+- Request structural parse: `proxy/proxy_parse.c:ParsedRequest_parse`.
+- Threat ingest + commit batching: `api/threat_updater.py:stream_parse_hosts` and `commit_batch`.
+- Live event materialization: `api/websockets_manager.py:poll_database_for_updates`.
+- Vault token security logic: `api/encryptor/main.cpp` token sign/verify branches.
+
+---
+
+# PART 10: INTERVIEW PREP
+
+These are deep, realistic responses to likely interview questions about NetShield.
+
+## Q1: Tell me about NetShield.
+
+NetShield is a local-first security gateway platform that combines real-time proxy enforcement, threat-intelligence-driven domain filtering, live traffic observability, and encrypted file vault workflows in one architecture. The proxy core in `proxy/main.c` makes request-time allow/block decisions and logs outcomes to shared persistence. The FastAPI layer in `api/` turns those events into analytics and control endpoints, while the React frontend in `frontend/src/components` provides an operator interface for monitoring, policy updates, and secure file operations. The vault pipeline uses native crypto (`api/encryptor/main.cpp`) with AES-GCM and token signing, which elevates the system from simple network filtering to full defensive workflow orchestration.
+
+## Q2: Why did you build it?
+
+The core motivation was that security controls are often fragmented: one tool blocks, another logs, another stores suspicious files. That fragmentation creates blind spots and weak trust loops. NetShield was built to unify enforcement, evidence, and secure handling in one traceable codebase. By keeping policy decisioning, telemetry generation, and operator controls tightly coupled, the system makes it easier to answer practical incident questions: what was blocked, why, when, and how it impacted traffic posture.
+
+## Q3: What challenges did you face?
+
+The hardest challenges were not the first socket loop or first dashboard chart. The hardest challenges were integration contracts across layers:
+
+- parser strictness versus compatibility,
+- schema drift across C SQL, Python ORM, and raw SQL routes,
+- contention and durability trade-offs in shared SQLite,
+- subprocess contract consistency for crypto workflows,
+- real-time UX consistency between websocket deltas and REST aggregates.
+
+These were solved incrementally through bounded concurrency architecture, stricter parser boundaries, batched ingestion, live telemetry patterns, and explicit route-level controls.
+
+## Q4: What trade-offs did you make?
+
+NetShield chooses local-first clarity over early distributed complexity. Shared SQLite and polling-based live updates are deliberate trade-offs that simplify deployment and debugging at the cost of scale ceilings. Parser strictness favors deterministic behavior over broad HTTP compatibility early on. Local proxy SQL checks favor latency and resilience over looser component coupling. Subprocess crypto integration favors primitive control and separation over minimal overhead.
+
+## Q5: How would you scale it?
+
+I would scale in contract-first order, not infra-first order:
+
+1. Introduce formal migrations and schema contract tests across C/Python layers.
+2. Improve parser compatibility with incremental conformance tests.
+3. Decouple logging from hot path via queue/batch writer.
+4. Move threat sync and rate limits to shared coordination backend.
+5. Introduce external DB and event bus when load justifies complexity.
+
+This sequence avoids scaling fragile contracts and turning silent correctness issues into distributed incidents.
+
+---
+
+# PART 11: SIMPLIFIED REVISION
+
+## 11.1 NetShield in 10 points
+
+1. NetShield is a gateway proxy that inspects and routes outbound traffic.
+2. It parses requests and extracts host/path for policy decisions.
+3. It checks domains against a threat table before forwarding.
+4. It blocks known-bad targets with explicit denial responses.
+5. It logs every request outcome into shared persistence.
+6. API services transform logs into stats, charts, and live streams.
+7. Threat feeds update rule corpus through managed ingestion endpoints.
+8. Frontend provides operator controls for monitoring and policy actions.
+9. Vault workflows encrypt and share sensitive files securely.
+10. The architecture is local-first and optimized for transparency and iterative hardening.
+
+## 11.2 NetShield in 5 points
+
+1. A C proxy enforces domain policy in real time.
+2. A Python API manages intelligence, analytics, and control endpoints.
+3. A React frontend gives live operational visibility and controls.
+4. A native C++ crypto engine secures vault artifacts and tokens.
+5. Shared state glues all layers together, which is powerful but contract-sensitive.
+
+## 11.3 NetShield in one paragraph
+
+NetShield is an integrated security gateway system that routes user traffic through a custom C proxy, parses and evaluates requests against an updatable threat intelligence corpus, and produces real-time operational telemetry through a FastAPI control plane and React dashboard. It extends beyond simple blocking by incorporating encrypted vault workflows backed by a native OpenSSL-based engine, enabling secure capture, storage, and controlled retrieval of sensitive payloads. The design prioritizes deterministic behavior, traceability, and local deploy simplicity, while accepting explicit trade-offs around schema governance and distributed scalability that are now the main focus of future hardening.
+
+---
+
+# PART 12: FUTURE IMPROVEMENTS
+
+This section focuses on concrete, high-value next steps grouped by scalability, security, and architecture quality.
+
+## 12.1 Scalability Improvements
+
+- Replace in-band request logging with async buffered writer to reduce hot-path latency.
+- Move from SQLite to external transactional store once concurrent write/read thresholds are exceeded.
+- Introduce event bus for telemetry propagation to eliminate poll-loop lag and improve fan-out behavior.
+- Add distributed-safe sync locking for threat updates across multiple API instances.
+- Externalize rate-limit state to shared backend for horizontal consistency.
+
+## 12.2 Security Upgrades
+
+- Enforce schema-contract integrity checks at startup to prevent silent fail-open rule degradation.
+- Expand domain canonicalization (IDN/punycode/trailing-dot/subdomain policy semantics).
+- Harden parser to safely support more HTTP methods/forms while preserving strict validation.
+- Parameterize all SQL writes in C path to reduce injection/formatting risk from raw string interpolation.
+- Add explicit interception job status verification before client-facing success confirmation.
+- Strengthen secret management posture (rotation strategy, environment sourcing policy, secret scanning gates).
+
+## 12.3 Architecture Improvements
+
+- Standardize data access model (reduce ORM/raw-SQL drift by formalized repository patterns or strict schema adapters).
+- Add contract tests spanning C proxy, Python API, and crypto subprocess outputs.
+- Build explicit domain model docs for policy, telemetry, and vault record lifecycles.
+- Introduce versioned event schemas for websocket payloads and frontend reconciliation.
+- Add reliability patterns for vault flows (idempotent operations, retriable states, explicit failure envelopes).
+- Modularize proxy branch handlers further (CONNECT, HTTP, interception) for easier testability and bounded change impact.
+
+## 12.4 Suggested Implementation Order
+
+1. Schema migration and contract verification.
+2. Parser and rule canonicalization hardening.
+3. Hot-path logging decoupling.
+4. Distributed coordination primitives.
+5. Event bus + external DB migration.
+
+This order minimizes risk by fixing correctness foundations before introducing higher distributed complexity.
+
+---
+
+# PART 4: ADVANCED ENGINEERING & PRODUCTION READINESS
+
+## System Guarantees & Non-Guarantees
+
+Real systems are defined more by what they promise than their implementation. These are the formal boundaries of NetShield's capabilities.
+
+### Guarantees
+- **Eventual Consistency with Low Latency:** Policy updates (like new blocklists) are eventually consistent but effectively near-immediate due to the shared SQLite database. The proxy doesn't need to be restarted to pick up new rules.
+- **High Availability (Proxy Layer):** The C proxy continues enforcing policy even if the Python API goes down. It runs independently and relies only on the shared DB file for state.
+- **Secure Confidentiality & Integrity:** The Vault ensures robust confidentiality and integrity for quarantined files using native AES-GCM and PBKDF2 cryptography via a segregated C++ subprocess.
+- **Fail-Open/Fail-Closed Determinism:** If a threat update fails, the system fails closed (maintains the previous good state). However, if the SQLite DB is fully corrupt, the current proxy design may fail-open or crash depending on the error handler, requiring manual intervention.
+
+### Non-Guarantees
+- **No Global Distributed Consistency:** The current shared SQLite architecture guarantees correctness only on a single node. Scaling horizontally would break synchronous policy awareness.
+- **No Deep Packet Inspection (DPI):** The system heuristically evaluates headers (e.g. `Content-Disposition`, MIME types) but does not unpack and evaluate encrypted packet streams intrinsically.
+- **No TLS Decryption:** For HTTPS, NetShield operates as a TCP relay after initial domain verification via CONNECT. It does not perform MITM TLS decryption to peer inside HTTPS traffic.
+
+## Performance Model (Realistic)
+
+Understanding scalability beyond Big-O complexity requires examining real-world deployment bottlenecks.
+
+### Expected Throughput & Latency
+- **Proxy Latency Breakdown:** 
+  - Socket Read & Parse: ~0.5ms 
+  - DB Policy Lookup: ~1-5ms (fast local SQLite read)
+  - Upstream Connection & Forward: ~10-100ms (network bound)
+  - DB Log Write: ~1-5ms (async blocking)
+- **Throughput:** Based on the threading model, expect ~500-1000 requests/sec bounded primarily by SQLite write locks and network upstream latency, not CPU limits.
+
+### Primary Bottlenecks
+- **SQLite Write Locks:** The `traffic_logs` table accumulates sequentially. High concurrency could lead to lock contention and `database is locked` exceptions, introducing latency.
+- **Blocking IO Model:** The C queue/worker architecture currently uses blocking socket IO. Extreme loads would benefit from `epoll` or `kqueue`.
+- **Subprocess Spawning:** Vault encryption spawns isolated C++ processes. While more secure, process creation overhead bounds the max concurrent file vaults per second.
+
+## Failure Scenarios & Recovery
+
+Anticipating end-to-end failure chains is critical for production administration. 
+
+1. **Database Lock Contention (SQLite):**
+   - **Scenario:** High traffic volume causes the proxy log writer to lock out the API reader.
+   - **Impact:** Analytics drop out; proxy worker threads stall waiting for the DB lock, temporarily degrading request throughput.
+   - **Recovery:** Current design relies on busy timeouts. Future fixes require migrating to a decoupled logging queue.
+
+2. **Threat Feed Updater Crash mid-sync:**
+   - **Scenario:** The Python `update_threats()` process fails due to bad network mid-ingestion.
+   - **Impact:** Partial dataset inserted. The system could enforce an incomplete policy until the next sync window.
+   - **Recovery:** Run a manual refresh via the `Settings` UI.
+
+3. **Vault Encryptor Subprocess Failure:**
+   - **Scenario:** The C++ binary core dumps due to memory exhaustion or malformed inputs during interception.
+   - **Impact:** The proxy intercepts the file and drops it entirely, returning an intercept success page, but the file is lost.
+   - **Recovery:** Increase container memory limits and implement stronger file hash verification before committing DB entries.
+
+4. **WebSocket Connection Floods:**
+   - **Scenario:** Thousands of clients connect to the Live Dashboard concurrently.
+   - **Impact:** Thread exhaustion and severe sluggishness in the broadcaster loop, dragging down the entire API deployment. 
+   - **Recovery:** Gate WebSocket access via stricter Auth, or move pub/sub scaling to Redis.
+
+## Threat Model
+
+NetShield is a security appliance, which warrants defining its defense perimeter and threat assumptions.
+
+### Defenses In-Scope
+- **Malicious/Phishing Domains:** Prevent outbound connections to known bad infrastructure using real-time synced lists.
+- **Drive-by Tracking / Adware:** Block high-volume metrics endpoints and tracking domains.
+- **Unsafe Downloads (Heuristic):** Automatically quarantine unrequested binary downloads via proxy interception before they hit the filesystem.
+
+### Attacks Not Defended (Out-of-Scope)
+- **Encrypted Payload Malware:** If a payload is downloaded via an HTTPS tunnel directly (bypassing heuristics) or compressed securely, NetShield cannot examine it.
+- **DNS-level Spoofing:** NetShield evaluates HTTP hosts, not upstream DNS responses.
+- **MITM Interface Sniffing:** We do not intercept/decrypt valid TLS transit outside of HTTP heuristic interception. 
+- **Insider Threat / DB manipulation:** Someone with root access to the Docker Volumes can manipulate `netshield.db` directly.
+
+### Defined Attack Surfaces
+- **Proxy Input Handlers:** Parsers in `proxy_parse.c` are vulnerable to maliciously crafted HTTP headers (buffer overflow / segment faults).
+- **API Endpoints:** WebSockets could be DDoSed. 
+- **Vault Tokens:** JWT tokens could be brute-forced if the secret entropy is compromised.
+
+## Schema Design Decisions
+
+The database design intentionally embraces practical tradeoffs over academic normalization.
+
+- **`traffic_logs` is append-only:** By treating traffic logs as immutable flat events, we sacrifice normalization (duplicating strings like IP addresses and hostnames) to aggressively increase insert speed and simplify chronological polling.
+- **`threats` uses domain as its primary key strategy:** This provides an immediate indexed O(1) lookup path for the proxy enforcement function (`is_domain_blocked`), optimizing the hottest critical path.
+- **`vault_files` stores metadata, not BLOBs:** Using external pointers to AES-encrypted files on disk prevents database bloat, keeping the SQLite DB highly portable and performant for traffic/threat queries.
+- **Intentional Simplicity:** There are no complex relational inner-joins needed for the core functionality. 
+
+## Testing Strategy
+
+NetShield employs a multi-tiered approach to QA, reflecting a production-aware mindset.
+
+1. **Unit Testing:** Focus on verifying isolated critical functions, like the HTTP parser logic (`proxy_parse.c`) handling edge-case headers, and proper AES-GCM output parsing from the C++ `encryptor`.
+2. **Integration Testing:** Spin up the full system using Docker and run E2E assertions for the complete flow: simulate a blocked domain request and verify the corresponding event appears in the REST `logs` endpoint.
+3. **Load and Stress Testing:** Execute synthetic traffic spikes (e.g. `wrk` with 1,000 req/sec) to document threading behavior, queue backlog thresholds, and pinpoint the exact throughput ceiling where SQLite locking degrades performance.
+4. **Failure Injection:** Chaos experiments, such as intentionally terminating the API container, to verify the Proxy fails gracefully and continues enforcing the last known domain policy.
+
+## Deployment Model
+
+The deployment framework focuses on isolated environments, reproducibility, and local control.
+- **Local Spin-Up:** Handled entirely by `docker-compose up --build`. No external dependencies are required. The proxy binds to `8888`, the API to `8000`.
+- **Environment & Secrets:** Handled dynamically via `.env` file ingestion. Secrets (like `SERVER_MASTER_PASSWORD` and `SERVER_SECRET`) are never hardcoded and flow through to Docker environment properties.
+- **Scaling Implications:** The current shared-volume design restricts scaling to one giant node. If we needed to handle multi-region proxying, we would shift off SQLite to Postgres and use Redis for shared threat-list memory.
+
+## Comparison With Alternative Architectures
+
+| Approach | Biggest Strength | Why we Rejected It | 
+| :--- | :--- | :--- | 
+| **API-Based Filtering (Endpoint Side)** | Easy frontend integration | Introduces severe latency and requires embedding logic into every single client instead of operating holistically at the gateway layer. |
+| **DNS-based Filtering (Pi-Hole)** | Incredibly fast, drops traffic before HTTP | Cannot see URL paths, Methods, or Headers. Cannot intercept/quarantine risky file payloads. Operates strictly in a "black and white" block matrix. |
+| **Full DPI Proxy (Squid + SSL Bumping)** | Maximum control, full visibility into HTTPS | Immense complexity required in distributing CA certs to devices. Very high CPU overhead. High risk of breaking modern webapps due to certificate pinning. |
+| **Current Integrated Gateway** | End-to-end visibility + interception capabilities | Requires maintaining components across C, Python, and C++. Throughput is somewhat lower than raw network appliances. |
+
+## Next Iteration Plan ("If I had 2 more weeks")
+
+To move NetShield from an operational prototype to a highly scaled enterprise fixture, the next roadmap includes:
+
+1. **Migrate to PostgreSQL & Redis Queue:** Replacing SQLite with Postgres for durable, highly concurrent reads, and implementing an async Redis queue for `traffic_logs` to solve DB write blocking.
+2. **Distributed Sync Locks:** Transitioning the threat updater to use a distributed lock (e.g. Redis/Etcd) to permit multi-pod API scaling without duplicate syncing.
+3. **Formalizing Heuristics with Machine Learning:** Instead of just examining `Content-Disposition`, implement a local Isolation Forest logic-engine using Scikit-Learn to score abnormal traffic spikes or payload attributes heuristically.
+4. **Expanded Rust/C++ Parser:** Refactoring `proxy_parse.c` into Rust or a hardened C++ module with AFL fuzz testing to unconditionally prevent buffer overflows from malformed proxy inputs. 

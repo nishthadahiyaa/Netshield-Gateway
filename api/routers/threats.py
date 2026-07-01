@@ -1,11 +1,10 @@
 import sqlite3
-import asyncio
 import re
 from datetime import datetime
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Depends
 from pydantic import BaseModel
 from database import DB_PATH
-import threat_updater
+import threat_updater, auth_utils, models
 
 router = APIRouter(prefix="/api/threats", tags=["threats"])
 
@@ -32,7 +31,7 @@ def bg_sync_threats():
         sync_state["message"] = f"Fatal Engine Error: {str(e)}"
 
 @router.post("/refresh")
-async def trigger_sync(background_tasks: BackgroundTasks):
+async def trigger_sync(background_tasks: BackgroundTasks, current_user: models.User = Depends(auth_utils.get_current_user)):
     global sync_state
     if sync_state["status"] == "updating":
         raise HTTPException(status_code=400, detail="Lock engaged. Synchronization already executing.")
@@ -40,7 +39,7 @@ async def trigger_sync(background_tasks: BackgroundTasks):
     return {"message": "Pipeline unlocked. Async execution fired."}
 
 @router.get("/status")
-def get_sync_status():
+def get_sync_status(current_user: models.User = Depends(auth_utils.get_current_user)):
     global sync_state
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
@@ -56,7 +55,7 @@ def get_sync_status():
     }
 
 @router.get("/stats")
-def get_threat_stats():
+def get_threat_stats(current_user: models.User = Depends(auth_utils.get_current_user)):
     try:
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
@@ -79,7 +78,7 @@ def get_threat_stats():
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/recent")
-def get_recent_threats(limit: int = 10):
+def get_recent_threats(limit: int = 10, current_user: models.User = Depends(auth_utils.get_current_user)):
     try:
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
@@ -90,7 +89,7 @@ def get_recent_threats(limit: int = 10):
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/check")
-def check_domain(domain: str):
+def check_domain(domain: str, current_user: models.User = Depends(auth_utils.get_current_user)):
     domain = domain.strip().lower()
     
     # Secure RegEx validation native check
@@ -110,7 +109,7 @@ def check_domain(domain: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/add")
-def add_custom_threat(req: CustomDomainRequest):
+def add_custom_threat(req: CustomDomainRequest, current_user: models.User = Depends(auth_utils.get_current_user)):
     domain = req.domain.strip().lower()
     if not domain or not re.match(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$", domain):
         raise HTTPException(status_code=400, detail="Invalid domain format.")

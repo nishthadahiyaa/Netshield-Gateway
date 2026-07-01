@@ -8,7 +8,7 @@ from fastapi import APIRouter, File, UploadFile, Depends, HTTPException, Backgro
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from database import SessionLocal
-import models
+import models, auth_utils
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/vault", tags=["vault"])
@@ -42,8 +42,9 @@ class VaultFileResponse(BaseModel):
 @router.post("/upload")
 async def upload_file(
     file: UploadFile = File(...), 
-    password: str = Depends(lambda p=Form(...): p[1] if isinstance(p, tuple) else p),
-    db: Session = Depends(get_db)
+    password: str = Form(...),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user)
 ):
     # Personal Vault Manual Upload (requires personal secure password)
     file_id = str(uuid.uuid4())
@@ -88,7 +89,8 @@ async def upload_file(
 @router.post("/share/generate")
 async def share_generate(
     file: UploadFile = File(...),
-    expiry_hours: int = Depends(lambda e=Form(24): int(e[1]) if isinstance(e, tuple) else int(e)),
+    expiry_hours: int = Form(24),
+    one_time: bool = Form(True),
     db: Session = Depends(get_db)
 ):
     # System Isolated Share Mode (Uses Server Master Password)
@@ -116,7 +118,7 @@ async def share_generate(
     # Generate Native C++ JWT mapped precisely to target hours
     try:
         jwt_res = subprocess.run(
-            [ENCRYPTOR_BIN, "sign_token", file_id, str(expiry_hours), "1", SERVER_SECRET],
+            [ENCRYPTOR_BIN, "sign_token", file_id, str(expiry_hours), "1" if one_time else "0", SERVER_SECRET],
             capture_output=True, text=True, check=False
         )
         jwt_output = json.loads(jwt_res.stdout)
@@ -131,7 +133,8 @@ async def share_generate(
         encryption_key=salt_hex,
         file_hash="",
         download_token=jwt_token, 
-        token_expiry=datetime.utcnow() + timedelta(hours=int(expiry_hours))
+        token_expiry=datetime.utcnow() + timedelta(hours=int(expiry_hours)),
+        is_retrieved=False # Explicitly set to False for new share
     )
     db.add(db_file)
     db.commit()
@@ -190,7 +193,7 @@ def share_download(token: str, db: Session = Depends(get_db)):
 
 
 @router.get("/files", response_model=List[VaultFileResponse])
-def list_files(db: Session = Depends(get_db)):
+def list_files(db: Session = Depends(get_db), current_user: models.User = Depends(auth_utils.get_current_user)):
     files = db.query(models.VaultFile).order_by(models.VaultFile.uploaded_at.desc()).all()
     return files
 
@@ -199,7 +202,8 @@ def list_files(db: Session = Depends(get_db)):
 def decrypt_manual_file(
     file_id: str = Form(...),
     password: str = Form(...),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user)
 ):
     db_file = db.query(models.VaultFile).filter(models.VaultFile.id == file_id).first()
     if not db_file:

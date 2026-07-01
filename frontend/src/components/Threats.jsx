@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ShieldAlert, RefreshCw, CheckCircle, Search, AlertOctagon, Plus, Activity, AlertTriangle, Link as LinkIcon } from 'lucide-react';
+import { authFetch } from '../utils/api';
 
 export default function Threats() {
   const [stats, setStats] = useState({ total_domains: 0, sources: {}, last_updated: null, last_added_count: 0 });
@@ -16,9 +17,9 @@ export default function Threats() {
 
   const fetchStats = async () => {
     try {
-      const res = await fetch('/api/threats/stats');
+      const res = await authFetch('/api/threats/stats');
       if (res.ok) setStats(await res.json());
-      const res2 = await fetch('/api/threats/recent?limit=5');
+      const res2 = await authFetch('/api/threats/recent?limit=5');
       if (res2.ok) setRecent(await res2.json());
     } catch (e) {
       console.error(e);
@@ -27,7 +28,7 @@ export default function Threats() {
 
   const fetchStatus = async () => {
     try {
-      const res = await fetch('/api/threats/status');
+      const res = await authFetch('/api/threats/status');
       if (res.ok) {
         const data = await res.json();
         setSyncStatus(data);
@@ -49,7 +50,7 @@ export default function Threats() {
 
   const triggerSync = async () => {
     try {
-      await fetch('/api/threats/refresh', { method: 'POST' });
+      await authFetch('/api/threats/refresh', { method: 'POST' });
       fetchStatus();
     } catch (e) {
       console.error(e);
@@ -62,7 +63,7 @@ export default function Threats() {
     setQueryError(null);
     if (!query) return;
     try {
-      const res = await fetch(`/api/threats/check?domain=${encodeURIComponent(query)}`);
+      const res = await authFetch(`/api/threats/check?domain=${encodeURIComponent(query)}`);
       const data = await res.json();
       if (!res.ok) {
         setQueryError(data.detail);
@@ -79,7 +80,7 @@ export default function Threats() {
     setCustomStatus(null);
     if (!customDomain) return;
     try {
-      const res = await fetch('/api/threats/add', {
+      const res = await authFetch('/api/threats/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ domain: customDomain })
@@ -102,10 +103,10 @@ export default function Threats() {
   return (
     <div className="threats-wrapper">
       <div className="header threats-header">
-        <h1>Threat Intelligence</h1>
-        <p>Live proxy blocklist routing mapped logically to network intercepts.</p>
+        <h1>Security</h1>
+        <p>Live blocklist and threat monitoring.</p>
         <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--success)' }}>
-          <CheckCircle size={16} /> <span>Proxy actively using latest blocklist</span>
+          <CheckCircle size={16} /> <span>Protection is active.</span>
         </div>
       </div>
 
@@ -113,8 +114,8 @@ export default function Threats() {
         
         {/* STATS CARD */}
         <motion.div className="stat-card glass-panel" whileHover={{ y: -5 }}>
-          <div className="stat-header" title="Domains that will be blocked by proxy in real-time">
-            <ShieldAlert size={20} color="var(--danger)" /> Total Blocked Domains
+          <div className="stat-header" title="Domains that will be blocked">
+            <ShieldAlert size={20} color="var(--danger)" /> Blocklist Size
           </div>
           <div className="stat-value" style={{ fontSize: '2.5rem' }}>{stats.total_domains.toLocaleString()}</div>
           
@@ -135,7 +136,7 @@ export default function Threats() {
         <motion.div className="stat-card glass-panel" whileHover={{ y: -5 }}>
            <div className="stat-header">
              <Activity size={20} className={isSyncing ? "spin-icon" : ""} color="var(--accent-blue)"/>
-             Pipeline Status
+             Update Status
            </div>
            
            <div style={{ marginTop: '15px' }}>
@@ -154,14 +155,14 @@ export default function Threats() {
              onClick={triggerSync}
              disabled={isSyncing}
            >
-             {isSyncing ? "Syncing..." : "Force Intelligence Refresh"}
+             {isSyncing ? "Syncing..." : "Refresh Blocklist"}
            </button>
         </motion.div>
 
         {/* CUSTOM BLOCKLIST CARD */}
         <motion.div className="stat-card glass-panel" whileHover={{ y: -5 }}>
            <div className="stat-header">
-             <Plus size={20} color="var(--success)" /> Custom Blocklist
+             <Plus size={20} color="var(--success)" /> Custom Blocks
            </div>
            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '10px' }}>
              Forcefully add a domain directly to the live proxy block stack.
@@ -175,7 +176,7 @@ export default function Threats() {
                 style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: 'rgba(0,0,0,0.3)', color: 'white', border: '1px solid rgba(255,255,255,0.2)' }}
               />
               <button type="submit" className="action-btn download-btn" style={{ marginTop: '10px', width: '100%', backgroundColor: 'var(--danger)' }}>
-                Add to Blocklist
+                Block Domain
               </button>
            </form>
            {customStatus && (
@@ -191,8 +192,8 @@ export default function Threats() {
         
         {/* LEFT: Checker */}
         <div className="glass-panel p-6 threats-check-panel" style={{ height: 'fit-content' }}>
-           <h3>Inspect Domain Validation</h3>
-           <p className="subtitle mb-4">Validate if arbitrary domains belong to the global intelligence arrays.</p>
+           <h3>Domain Checker</h3>
+           <p className="subtitle mb-4">Check if a domain is in our local blocklist.</p>
            
            <form onSubmit={checkDomain} className="query-box" style={{ display: 'flex', gap: '10px' }}>
              <input value={query} onChange={e => setQuery(e.target.value)} placeholder="e.g. doubleclick.net" style={{ flex: 1, padding: '12px', borderRadius: '8px', border: '1px solid var(--glass-border)', background: 'rgba(0,0,0,0.4)', color: 'white' }} />
@@ -238,7 +239,7 @@ export default function Threats() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: '25px' }}>
           
           <div className="glass-panel p-6 threats-recent-panel">
-            <h3>Recent Threats Added</h3>
+            <h3>Recently Blocked</h3>
             {recent.length === 0 ? (
               <p style={{ color: 'var(--text-muted)', marginTop: '20px' }}>No recent threats tracked.</p>
             ) : (

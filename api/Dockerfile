@@ -1,13 +1,12 @@
-FROM python:3.11-slim
+FROM python:3.11-alpine
 
 WORKDIR /app
 
-# Install dependencies
+# Install build dependencies
+RUN apk add --no-cache gcc g++ make musl-dev libffi-dev openssl-dev sqlite-dev
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-
-# Integrate C++ toolchains
-RUN apt-get update && apt-get install -y --fix-missing g++ libssl-dev make
 
 # Copy application code
 COPY . .

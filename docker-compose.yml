@@ -6,8 +6,12 @@ services:
       - "${PROXY_PORT:-8888}:${PROXY_PORT:-8888}"
     volumes:
       - netshield-data:/data
+      - vault-data:/vault
     environment:
       - DB_PATH=${DB_PATH:-/data/netshield.db}
+      - SERVER_MASTER_PASSWORD=${SERVER_MASTER_PASSWORD}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin123}
+      - SERVER_SECRET=${SERVER_SECRET:-cybersec_gateway_secret_key_2024}
 
   api:
     build: ./api
@@ -19,6 +23,11 @@ services:
       - ./schema.sql:/app/schema.sql:ro
     depends_on:
       - proxy
+    environment:
+      - DB_PATH=${DB_PATH:-/data/netshield.db}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin123}
+      - SERVER_SECRET=${SERVER_SECRET:-cybersec_gateway_secret_key_2024}
+      - SERVER_MASTER_PASSWORD=${SERVER_MASTER_PASSWORD}
     env_file:
       - .env
 

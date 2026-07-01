@@ -9,6 +9,7 @@ class TrafficLog(Base):
     timestamp = Column(DateTime, default=datetime.utcnow)
     domain = Column(String, index=True)
     method = Column(String)
+    path = Column(String, nullable=True)
     status_code = Column(Integer)
     request_size = Column(Integer)
     response_size = Column(Integer)
@@ -54,3 +55,13 @@ class VaultFile(Base):
     token_expiry = Column(DateTime, nullable=True)
     is_retrieved = Column(Boolean, default=False)
     uploaded_at = Column(DateTime, default=datetime.utcnow)
+
+class User(Base):
+    __tablename__ = "users"
+    
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(255), unique=True, index=True, nullable=False)
+    hashed_password = Column(String(255), nullable=False)
+    role = Column(String(50), default="admin")
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

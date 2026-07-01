@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { UploadCloud, FileLock, Shield, Download, Trash2, Link as LinkIcon, Copy, Fingerprint, Lock, Key, Globe } from 'lucide-react';
+import { authFetch, getAuthToken } from '../utils/api';
 
 export default function Vault() {
   const [files, setFiles] = useState([]);
@@ -10,6 +11,7 @@ export default function Vault() {
   const [lastUploadToken, setLastUploadToken] = useState(null);
   const fileInputRef = useRef(null);
 
+  const [oneTime, setOneTime] = useState(true);
   const [shareMode, setShareMode] = useState(false);
 
   // Password Modal State
@@ -18,7 +20,7 @@ export default function Vault() {
 
   const fetchFiles = async () => {
     try {
-      const res = await fetch('/api/vault/files');
+      const res = await authFetch('/api/vault/files');
       if (res.ok) {
         const data = await res.json();
         setFiles(data);
@@ -30,6 +32,8 @@ export default function Vault() {
 
   useEffect(() => {
     fetchFiles();
+    const interval = setInterval(fetchFiles, 30000); // Polling for status updates (retrieved/expired)
+    return () => clearInterval(interval);
   }, []);
 
   const handleDrop = async (e) => {
@@ -70,9 +74,10 @@ export default function Vault() {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('expiry_hours', expiryHours);
+    formData.append('one_time', oneTime);
 
     try {
-      const res = await fetch('/api/vault/share/generate', {
+      const res = await authFetch('/api/vault/share/generate', {
         method: 'POST',
         body: formData
       });
@@ -98,7 +103,7 @@ export default function Vault() {
     formData.append('password', password);
 
     try {
-      const res = await fetch('/api/vault/upload', {
+      const res = await authFetch('/api/vault/upload', {
         method: 'POST',
         body: formData
       });
@@ -115,12 +120,12 @@ export default function Vault() {
   };
 
   const handleDownloadInit = (fileRec) => {
-    if (fileRec.is_retrieved || new Date() > new Date(fileRec.token_expiry + 'Z')) return;
+    const isExpired = fileRec.token_expiry && new Date() > new Date(fileRec.token_expiry + 'Z');
+    if (fileRec.is_retrieved || isExpired) return;
     
     if (fileRec.download_token === "personal_vault_item") {
         setPasswordModal({ isOpen: true, mode: 'decrypt', file: fileRec });
     } else {
-        // If it's a shared link, we can just download it via the decoupled endpoint natively
         window.location.href = `/api/vault/share/download/${fileRec.download_token}`;
         setTimeout(fetchFiles, 2000);
     }
@@ -132,7 +137,7 @@ export default function Vault() {
       formData.append('file_id', fileRec.id);
       formData.append('password', password);
 
-      const res = await fetch(`/api/vault/decrypt`, {
+      const res = await authFetch(`/api/vault/decrypt`, {
         method: 'POST',
         body: formData
       });
@@ -159,6 +164,15 @@ export default function Vault() {
     }
   };
 
+  const formatTimeRemaining = (expiry) => {
+    if (!expiry) return null;
+    const diff = new Date(expiry + 'Z') - new Date();
+    if (diff <= 0) return "Expired";
+    const hours = Math.floor(diff / 3600000);
+    const mins = Math.floor((diff % 3600000) / 60000);
+    return `${hours}h ${mins}m`;
+  };
+
   const containerVariants = {
     hidden: { opacity: 0 },
     show: { opacity: 1, transition: { staggerChildren: 0.1 } }
@@ -172,8 +186,8 @@ export default function Vault() {
   return (
     <div className="vault-wrapper">
       <div className="header vault-header">
-        <h1>Secure Vault</h1>
-        <p>AES-256 Crypto Engine with One-Time Single-Access Delivery.</p>
+        <h1>File Vault</h1>
+        <p>Encrypted file storage and secure sharing.</p>
       </div>
 
       <div className="vault-split">
@@ -185,7 +199,7 @@ export default function Vault() {
                  <div className="mode-knob"></div>
               </div>
               <span style={{ fontWeight: 600, color: shareMode ? 'var(--success)' : 'var(--text-main)' }}>
-                 {shareMode ? <><Globe size={14} style={{ position: 'relative', top: '2px', marginRight: '4px' }}/> Public Share Mode</> : <><Lock size={14} style={{ position: 'relative', top: '2px', marginRight: '4px' }}/> Personal Vault</>}
+                 {shareMode ? <><Globe size={14} style={{ position: 'relative', top: '2px', marginRight: '4px' }}/> Sharing Mode</> : <><Lock size={14} style={{ position: 'relative', top: '2px', marginRight: '4px' }}/> Private Vault</>}
               </span>
           </div>
 
@@ -206,17 +220,29 @@ export default function Vault() {
               {uploading ? <Shield size={48} color={shareMode ? "var(--success)" : "var(--accent-blue)"} /> : <UploadCloud size={48} color="var(--text-muted)" />}
             </motion.div>
             
-            <h3>{uploading ? "Encrypting Payload..." : "Drop payload here"}</h3>
-            <p className="subtitle">{shareMode ? "Generates an anonymous JWT download link" : "Locks natively behind your Personal Password"}</p>
+            <h3>{uploading ? "Encrypting..." : "Drop file here"}</h3>
+            <p className="subtitle">{shareMode ? "Generates an anonymous download link" : "Locks behind your private password"}</p>
           </motion.div>
 
           <AnimatePresence>
             {shareMode && (
               <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="vault-controls glass-panel">
-                <label>Expiry Window (Hours)</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
+                    <label style={{ margin: 0 }}>Expiry (Hours)</label>
+                    <span className="value-cap">{expiryHours}h</span>
+                </div>
                 <div className="slider-row">
-                  <input type="range" min="1" max="24" value={expiryHours} onChange={(e) => setExpiryHours(e.target.value)} />
-                  <span className="value-cap">{expiryHours}h</span>
+                  <input type="range" min="1" max="72" value={expiryHours} onChange={(e) => setExpiryHours(e.target.value)} />
+                </div>
+                
+                <div className="one-time-row" onClick={() => setOneTime(!oneTime)} style={{ marginTop: '20px', display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+                    <div className={`checkbox ${oneTime ? 'checked' : ''}`}>
+                       {oneTime && <div className="check-mark"></div>}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column' }}>
+                        <span style={{ fontSize: '0.9rem', fontWeight: 600 }}>One-time link</span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>File will be deleted after being downloaded once.</span>
+                    </div>
                 </div>
               </motion.div>
             )}
@@ -232,15 +258,23 @@ export default function Vault() {
               >
                 <div className="success-header">
                   <Fingerprint size={20} color="var(--success)" />
-                  <span>Link Secured [JWT]</span>
+                  <span>Link Created</span>
                 </div>
                 <div className="copy-box">
-                  <input type="text" readOnly value={`https://eqsaj-103-46-202-70.run.pinggy-free.link${lastUploadToken.share_url}`} />
-                  <button onClick={() => navigator.clipboard.writeText(`https://eqsaj-103-46-202-70.run.pinggy-free.link${lastUploadToken.share_url}`)}>
+                  <input type="text" readOnly value={`${window.location.origin}${lastUploadToken.share_url}`} />
+                  <button onClick={() => {
+                    navigator.clipboard.writeText(`${window.location.origin}${lastUploadToken.share_url}`);
+                    const btn = document.activeElement;
+                    if(btn) {
+                       const orig = btn.innerHTML;
+                       btn.innerHTML = "Copied!";
+                       setTimeout(() => btn.innerHTML = orig, 1500);
+                    }
+                  }}>
                     <Copy size={16} />
                   </button>
                 </div>
-                <p className="warning-text" style={{ marginTop: '12px' }}>This link strictly requires no password.</p>
+                <p className="warning-text" style={{ marginTop: '12px' }}>{oneTime ? "WARNING: This link will expire after 1 download." : "This link is reusable until the expiry window closes."}</p>
               </motion.div>
             )}
           </AnimatePresence>
@@ -257,30 +291,36 @@ export default function Vault() {
             {files.length === 0 ? (
               <div className="empty-vault">
                  <Shield size={48} opacity={0.3} />
-                 <h3>Your vault is empty</h3>
-                 <p>Drop a payload to secure it.</p>
+                 <h3>The vault is empty</h3>
+                 <p>Drop a file to encrypt it.</p>
               </div>
             ) : files.map((f) => {
-              const isShared = f.download_token !== "personal_vault_item";
-              const isLocked = f.is_retrieved || (isShared && new Date() > new Date(f.token_expiry + 'Z'));
+              const remains = formatTimeRemaining(f.token_expiry);
+              const isShared = f.download_token !== "personal_vault_item" && f.download_token !== "auto_intercept";
+              const isIntercepted = f.download_token === "auto_intercept";
+              const isExpired = remains === "Expired";
+              const isLocked = f.is_retrieved || isExpired;
               
               return (
                 <motion.div 
                   key={f.id} 
-                  className={`vault-card glass-panel ${isLocked ? 'locked' : ''}`}
+                  className={`vault-card glass-panel ${isLocked ? 'locked' : ''} ${isIntercepted ? 'intercepted' : ''}`}
                   variants={cardVariants}
                   whileHover={{ scale: isLocked ? 1 : 1.02 }}
-                  style={{ borderLeft: isShared ? "3px solid var(--success)" : "3px solid transparent" }}
+                  style={{ borderLeft: isShared ? "3px solid var(--success)" : isIntercepted ? "3px solid var(--warning)" : "3px solid transparent" }}
                 >
                   <div className="card-top">
-                    {isShared ? <Globe size={24} color={isLocked ? "var(--danger)" : "var(--success)"} /> : <FileLock size={24} color={isLocked ? "var(--danger)" : "var(--accent-blue)"} />}
-                    {isLocked && <span className="badge danger"><Lock size={12}/> LOCKED</span>}
-                    {!isLocked && <span className="badge success">{isShared ? 'JWT LINK' : 'ACTIVE'}</span>}
+                    {isShared ? <Globe size={20} color={isLocked ? "var(--danger)" : "var(--success)"} /> : isIntercepted ? <Fingerprint size={20} color="var(--warning)" /> : <FileLock size={20} color={isLocked ? "var(--danger)" : "var(--accent-blue)"} />}
+                    {isLocked && <span className="badge danger"><Lock size={12}/> {isExpired ? 'EXPIRED' : 'DOWNLOADED'}</span>}
+                    {!isLocked && <span className="badge success">{isShared ? 'SHARED' : isIntercepted ? 'INTERCEPTED' : 'ACTIVE'}</span>}
                   </div>
                   
                   <h4>{f.original_filename}</h4>
                   <div className="card-meta">
-                    <span>Uploaded: {new Date(f.uploaded_at + 'Z').toLocaleTimeString()}</span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', marginTop: '4px' }}>
+                        <span>Uploaded: {new Date(f.uploaded_at + 'Z').toLocaleTimeString()}</span>
+                        {remains && !isLocked && <span style={{ color: 'var(--warning)', fontWeight: 600 }}>{remains}</span>}
+                    </div>
                   </div>
 
                   <div className="card-actions">
@@ -288,9 +328,9 @@ export default function Vault() {
                        className="action-btn download-btn" 
                        disabled={isLocked}
                        onClick={() => handleDownloadInit(f)}
-                       style={{ background: isShared ? "var(--success)" : undefined }}
+                       style={{ background: isShared ? "var(--success)" : isIntercepted ? "var(--warning)" : undefined }}
                      >
-                       {isShared ? <><Download size={16} /> Download</> : <><Download size={16} /> Decrypt</>}
+                       {isShared ? <><Download size={16} /> Download</> : isIntercepted ? <><Shield size={16}/> Secure Retrieval</> : <><Download size={16} /> Decrypt</>}
                      </button>
                   </div>
                 </motion.div>
@@ -312,12 +352,12 @@ export default function Vault() {
               initial={{ scale: 0.9, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, y: 20 }}
             >
               <div className="modal-icon"><Key size={32} color="var(--accent-blue)" /></div>
-              <h2>{passwordModal.mode === 'upload' ? 'Encrypt Payload' : 'Decrypt Payload'}</h2>
-              <p>Enter your Personal Password to authenticate this purely manual operation.</p>
+              <h2>{passwordModal.mode === 'upload' ? 'Encrypt File' : 'Decrypt File'}</h2>
+              <p>Enter your password to secure this file.</p>
               
               <input 
                 type="password" 
-                placeholder="Personal Password..." 
+                placeholder="Password..." 
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') submitPassword(); }}

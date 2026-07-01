@@ -4,78 +4,104 @@ import requests
 from datetime import datetime
 
 DB_PATH = os.getenv("DB_PATH", "/data/netshield.db")
-if not os.path.exists(DB_PATH):
-    if os.path.exists("../netshield.db"): DB_PATH = "../netshield.db"
-    elif os.path.exists("./netshield.db"): DB_PATH = "./netshield.db"
 
-STEVENBLACK_HOSTS_URL = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
-URLHAUS_URL = "https://urlhaus.abuse.ch/downloads/hostfile/"
+# Industry Standard Intelligence Feeds
+FEEDS = {
+    "steven_black": {
+        "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+        "category": "ads",
+        "parser": "hosts"
+    },
+    "urlhaus": {
+        "url": "https://urlhaus.abuse.ch/downloads/hostfile/",
+        "category": "malware",
+        "parser": "hosts"
+    }
+}
+
+def stream_parse_hosts(url, category, source):
+    """Memory-efficient streaming parser for massive hosts files."""
+    count = 0
+    batch = []
+    
+    try:
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] Pipelining {source} ({category})...")
+        response = requests.get(url, stream=True, timeout=20)
+        response.raise_for_status()
+        
+        for line in response.iter_lines(decode_unicode=True):
+            if not line: continue
+            line = line.strip()
+            if line.startswith('#'): continue
+            
+            parts = line.split()
+            # Standard hosts format: 0.0.0.0 domain.com
+            if len(parts) >= 2 and parts[0] in ('0.0.0.0', '127.0.0.1'):
+                domain = parts[1].lower()
+                if domain not in ('localhost', 'localhost.localdomain', 'local', 'broadcasthost', '0.0.0.0'):
+                    # Order must match SQL: (domain, category, added_timestamp, is_active, source)
+                    batch.append((domain, category, datetime.now().isoformat(), 1, source))
+                    count += 1
+                    
+            # Commit in chunks of 5000 to keep SQLite responsive
+            if len(batch) >= 5000:
+                commit_batch(batch)
+                batch = []
+                
+        if batch:
+            commit_batch(batch)
+            
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] {source} ingestion complete: {count} nodes.")
+        return count
+    except Exception as e:
+        print(f"[{source}] Feed Failure: {e}")
+        return 0
+
+def commit_batch(batch):
+    """Atomic batch commit to prevents database locking contention."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.executemany(
+            "INSERT OR IGNORE INTO threats (domain, category, added_timestamp, is_active, source) VALUES (?, ?, ?, ?, ?)",
+            batch
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"Batch Commit Error: {e}")
 
 def update_threats():
-    domains_to_insert = []
+    """Master synchronization engine for global intelligence."""
+    start_time = datetime.now()
+    total_added = 0
     
-    # 1. Fetch StevenBlack
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] Fetching StevenBlack root blocklists...")
-    try:
-        response = requests.get(STEVENBLACK_HOSTS_URL, timeout=15)
-        response.raise_for_status()
-        for line in response.text.splitlines():
-            line = line.strip()
-            if not line or line.startswith('#'): continue
-            parts = line.split()
-            if len(parts) >= 2 and parts[0] in ('0.0.0.0', '127.0.0.1'):
-                domain = parts[1]
-                if domain not in ('localhost', 'localhost.localdomain', 'local', 'broadcasthost', '0.0.0.0'):
-                    domains_to_insert.append((domain, 'ads', 'steven_black', datetime.now().isoformat(), 1))
-    except Exception as e:
-        print(f"StevenBlack fetch failed: {e}")
-
-    # 2. Fetch URLHaus
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] Fetching URLHaus malware node lists...")
-    try:
-        response = requests.get(URLHAUS_URL, timeout=15)
-        response.raise_for_status()
-        for line in response.text.splitlines():
-            line = line.strip()
-            if not line or line.startswith('#'): continue
-            parts = line.split()
-            if len(parts) >= 2 and parts[0] in ('127.0.0.1',):
-                domain = parts[1]
-                if domain != 'localhost':
-                    domains_to_insert.append((domain, 'malware', 'urlhaus', datetime.now().isoformat(), 1))
-    except Exception as e:
-        print(f"URLHaus fetch failed: {e}")
-
-    added_count = len(domains_to_insert)
-    if not added_count:
-        print("No domains harvested.")
-        return
-
-    # Database Hook
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] Mapping {added_count} nodes into Proxy Engine SQLite ({DB_PATH})...")
+    for name, config in FEEDS.items():
+        total_added += stream_parse_hosts(config["url"], config["category"], name)
+    
+    # Telemetry Update
     try:
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         
-        cursor.executemany(
-            "INSERT OR IGNORE INTO threats (domain, category, source, added_timestamp, is_active) VALUES (?, ?, ?, ?, ?)",
-            domains_to_insert
-        )
-        
-        # Calculate strict total for telemetry
+        # Calculate strict totals for the noc-dashboard
         total_domains = cursor.execute("SELECT COUNT(*) FROM threats").fetchone()[0]
         
-        # Log into ThreatIntelligenceStats securely
         cursor.execute("""
             INSERT INTO threat_intel_stats (last_update_time, last_added_count, total_domains) 
             VALUES (?, ?, ?)
-        """, (datetime.utcnow(), added_count, total_domains))
+        """, (datetime.utcnow(), total_added, total_domains))
         
         conn.commit()
         conn.close()
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] NetShield Successfully patched {added_count} total domains into active Engine!")
+        
+        duration = (datetime.now() - start_time).total_seconds()
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] NetShield Threat Database Synchronized.")
+        print(f" >> Total Protected Domains: {total_domains}")
+        print(f" >> Load Duration: {duration:.2f}s")
+        
     except Exception as e:
-        print(f"Database bridging failed natively: {e}")
+        print(f"Telemetry Update Failed: {e}")
 
 if __name__ == "__main__":
     update_threats()

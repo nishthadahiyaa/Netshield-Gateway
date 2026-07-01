@@ -3,6 +3,7 @@ CREATE TABLE traffic_logs (
   timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
   domain TEXT NOT NULL,
   method TEXT,
+  path TEXT,
   status_code INTEGER,
   request_size INTEGER,
   response_size INTEGER,
